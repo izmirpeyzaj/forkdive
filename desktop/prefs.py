@@ -12,7 +12,8 @@ FILE = userdata.DIR / "settings.json"
 BRAINS = ("auto", "codex", "claude")
 EFFORTS = ("low", "medium", "high")
 CURSORS = ("fast", "balanced", "deliberate")
-DEFAULTS = {"brain": "auto", "codex_model": "gpt-6.1-terra", "claude_model": "claude-haiku-5-5", "effort": "low", "ptt_vk": 0x77, "cursor": "balanced", "language": "auto", "updates": True}
+DEFAULTS = {"brain": "auto", "codex_model": "gpt-6.1-terra", "claude_model": "claude-haiku-5-5", "effort": "low", "ptt_vk": 0x77, "cursor": "balanced", "language": "auto", "updates": True, "spoken": False,
+            "voice_service": "", "voice_id": ""}
 
 # Claude Code CLI'da model listeleme komutu yok; güncel görsel destekli modeller.
 CLAUDE_MODELS = [
@@ -35,6 +36,9 @@ def load():
 def clean(s):
     out = dict(DEFAULTS)
     if s.get("brain") in BRAINS: out["brain"] = s["brain"]
+    if isinstance(s.get("spoken"), bool): out["spoken"] = s["spoken"]
+    if s.get("voice_service") in ("elevenlabs", "cartesia") and re.fullmatch(r"[\w-]{1,80}", str(s.get("voice_id") or ""), re.A):
+        out["voice_service"], out["voice_id"] = s["voice_service"], s["voice_id"]
     if s.get("effort") in EFFORTS: out["effort"] = s["effort"]
     if s.get("cursor") in CURSORS: out["cursor"] = s["cursor"]
     if s.get("language") in [c for c, _ in i18n.available()]: out["language"] = s["language"]

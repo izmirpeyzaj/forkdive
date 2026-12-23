@@ -9,6 +9,7 @@ import sounddevice as sd
 from freefall.audio.vad import EnergyVAD,rms_dbfs
 from freefall.audio.utterance import clean_transcript
 level=0.0   # anlık ses düzeyi, 0-1
+deaf=threading.Event()   # set while Forkdive reads an answer aloud: it must not take its own voice for a request
 def meter(data):
     global level
     level=min(1,max(0,(rms_dbfs(data)+55)/35))
@@ -28,7 +29,9 @@ class Live:
                 self.send('ready',0,'')
                 preview=False
                 while not self.stop.is_set():
-                    data=bytes(mic.read(480)[0]);meter(data)
+                    data=bytes(mic.read(480)[0])
+                    if deaf.is_set():data=bytes(len(data))
+                    meter(data)
                     for e in vad.feed(data,emit_speech=False):
                         if e.kind=='start':
                             self.seq+=1;preview=False
