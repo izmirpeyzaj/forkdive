@@ -1,8 +1,11 @@
-"""Reads answers aloud with the computer's own voices. Nothing leaves the computer and nothing is downloaded.
+"""Reads answers aloud with the computer's own voices, or with a service the user chose and has a key for (voice_services).
+
+With the voices of the computer nothing leaves it and nothing is downloaded.
 
 Windows: the voices of the system, through Windows PowerShell · macOS: say · Linux: espeak-ng, when it is installed.
 """
 import os, re, shutil, subprocess, sys, threading
+import prefs, voice_services
 
 LONGEST = 600                                 # characters; a longer answer is read up to the end of a sentence
 WINDOWS = r"""
@@ -22,6 +25,10 @@ $player.PlaySync()
 
 class NoVoice(OSError):
     """This computer has no voice for the language."""
+
+
+class Switched(OSError):
+    """The chosen service failed, so the computer's own voice read the answer. Holds what went wrong."""
 
 
 def language(text, usual):
@@ -60,6 +67,12 @@ def command(lang):
     return [exe, "-v", lang, "--stdin"], {}
 
 
+def speaker():
+    """Where the sound of a service goes."""
+    import sounddevice
+    return sounddevice.RawOutputStream(samplerate=voice_services.RATE, channels=1, dtype="int16")
+
+
 class Voice:
     """One answer at a time: a new one, or stop(), cuts the one before. ended(error) comes from another thread."""
     def __init__(self, ended=lambda error: None):
@@ -74,23 +87,51 @@ class Voice:
         threading.Thread(target=self._say, args=(turn, text, language(text, lang)), daemon=True).start()
         return True
 
+    def _serve(self, turn, text, lang):
+        """Read with the chosen service. An error if it could not begin; then the computer reads instead."""
+        s = prefs.load(); service = s["voice_service"]
+        if not service: return False, None
+        begun = False
+        try:
+            with voice_services.speech(service, voice_services.key(service), s["voice_id"], text, lang) as sound:
+                left = b""
+                with speaker() as out:
+                    while turn == self.turn and (block := sound.read(4096)):
+                        block = left + block; even = len(block) & ~1; left = block[even:]
+                        if turn != self.turn: break
+                        out.write(block[:even]); begun = True
+                    if turn != self.turn: out.abort()
+            if begun or turn != self.turn: return True, None
+            return False, OSError(voice_services.NAMES[service] + ": no sound")
+        except Exception as e:                # network, sound card: PortAudio's errors have no common base with the others
+            return begun, e
+
     def _say(self, turn, text, lang):
+        served, error = self._serve(turn, text, lang)
+        if not served and turn == self.turn: error = self._read(turn, text, lang) or (Switched(error) if error else None)
+        with self.lock:
+            if turn != self.turn: return      # cut by stop() or a newer answer, which speaks for itself
+            self.talking = False
+        self.ended(error)
+
+    def _read(self, turn, text, lang):
+        """Read with the computer's own voice; an error, or None."""
         error = None
         try:
             args, env = command(lang)
             flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
             with self.lock:
-                if turn != self.turn: return
+                if turn != self.turn: return None
                 p = self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, **env}, **flags)
             p.communicate(text.encode("utf8"), timeout=180)
             if p.returncode: error = NoVoice(lang) if p.returncode == 3 and sys.platform == "win32" else OSError(f"exit code {p.returncode}")
         except (OSError, subprocess.SubprocessError) as e:
             error = e
         with self.lock:
-            if turn != self.turn: return      # cut by stop() or a newer answer, which speaks for itself
-            if self.proc and self.proc.poll() is None: self.proc.kill()
-            self.proc, self.talking = None, False
-        self.ended(error)
+            if turn == self.turn:
+                if self.proc and self.proc.poll() is None: self.proc.kill()
+                self.proc = None
+        return error
 
     def stop(self):
         with self.lock:

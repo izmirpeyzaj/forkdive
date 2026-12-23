@@ -28,7 +28,7 @@ What is planned, in order of importance. It has no dates. Want to take something
 - [ ] More models, including ones that run on your own computer.
 - [ ] Packages: winget, Homebrew, Flathub, AUR. *Good first task, one package each.*
 - [ ] Intel Macs, and ARM on Windows and Linux.
-- [x] Spoken answers, with the voices of the computer.
+- [x] Spoken answers, with the voices of the computer, ElevenLabs or Cartesia.
 - [ ] Drawing on the screen to show where something is, for people who want to learn instead of having it done.
 
 ## Not planned

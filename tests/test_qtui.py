@@ -291,8 +291,8 @@ for line in sys.stdin:
         self.assertFalse(self.core.busy)
 
 
-class SpokenAnswersTest(unittest.TestCase):
-    """Answers read aloud. A small program stands in for the voice, so the tests make no sound."""
+class _SpokenTestCase(unittest.TestCase):
+    """A small program stands in for the voice, so the tests make no sound."""
 
     SPEAKER = """
 import sys, time
@@ -339,6 +339,10 @@ sys.exit(3 if "mute" in text else 0)
         import prefs
 
         prefs.save({"spoken": True})
+
+
+class SpokenAnswersTest(_SpokenTestCase):
+    """Answers read aloud with the voice of the computer."""
 
     def test_silent_unless_chosen(self) -> None:
         self.core.on_engine("done", "Paint is open")
@@ -400,6 +404,170 @@ sys.exit(3 if "mute" in text else 0)
         self.assertEqual([self.voice.mac_voice(x, listing) for x in ("en", "de", "tr")], ["Alex", "Eddy (German)", "Yelda"])
         with self.assertRaises(self.voice.NoVoice):
             self.voice.mac_voice("fr", listing)
+
+
+class VoiceServicesTest(_SpokenTestCase):
+    """ElevenLabs and Cartesia. Nothing goes out: a local server or a fake answer stands in for them."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        import prefs
+        import voice_services
+
+        self.prefs, self.services, self.played = prefs, voice_services, []
+        p = mock.patch.object(voice_services, "FILE", prefs.FILE.parent / "voice-keys.json")
+        p.start()
+        self.addCleanup(p.stop)
+        played = self.played
+
+        class Speaker:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def write(self, data):
+                played.append(bytes(data))
+                time.sleep(0.01)
+
+            def abort(self):
+                played.append("cut")
+
+        p = mock.patch.object(self.voice, "speaker", Speaker)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def choose(self, service="elevenlabs") -> None:
+        self.services.keep(service, "sk_mine")
+        self.prefs.save({"spoken": True, "voice_service": service, "voice_id": "abc"})
+
+    def serve(self, code, body=b"", headers=()):
+        """The address of a server that answers everything the same way, and the requests it got."""
+        import http.server
+        import threading
+
+        got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/", got
+
+    def test_the_chosen_service_reads_with_the_users_key(self) -> None:
+        import io
+
+        self.choose()
+        sound = bytes(range(251)) * 41  # an odd number of bytes: samples must not be split
+        with mock.patch.object(self.services, "speech", return_value=io.BytesIO(sound)) as speech:
+            self.core.speak("Paint açıldı")
+            self.assertTrue(self.live.deaf.is_set())
+            self.assertTrue(_spin(5000, lambda: not self.live.deaf.is_set()))
+        self.assertEqual(speech.call_args.args, ("elevenlabs", "sk_mine", "abc", "Paint açıldı", "tr"))
+        self.assertEqual(b"".join(self.played), sound[:-1])
+        self.assertTrue(all(len(x) % 2 == 0 for x in self.played))
+        self.assertEqual((self.lines(), self.core.text), ([], ""))
+
+    def test_stop_cuts_the_service(self) -> None:
+        self.choose()
+        endless = mock.MagicMock()
+        endless.__enter__.return_value.read = lambda n: bytes(n)
+        with mock.patch.object(self.services, "speech", return_value=endless):
+            self.core.speak("hello")
+            self.assertTrue(_spin(5000, lambda: len(self.played) > 3))
+            self.core.stop()
+            self.assertTrue(_spin(5000, lambda: self.played[-1] == "cut"))
+            n = len(self.played)
+            _spin(200, lambda: False)
+        self.assertEqual((len(self.played), self.lines()), (n, []))
+
+    def test_the_computer_reads_when_the_service_fails(self) -> None:
+        self.choose()
+        with mock.patch.object(self.services, "speech", side_effect=self.services.NoCredit("ElevenLabs")):
+            self.core.speak("hello")
+            self.assertTrue(_spin(10000, lambda: self.lines() and self.core.text))
+        self.assertEqual(self.lines(), ["hello"])
+        self.assertIn("ElevenLabs", self.core.text)
+
+    def test_the_key_is_kept_out_of_the_settings(self) -> None:
+        self.choose("cartesia")
+        self.assertEqual(self.services.key("cartesia"), "sk_mine")
+        self.assertNotIn("sk_mine", self.prefs.FILE.read_text("utf8") + json.dumps(self.prefs.load()))
+        stored = self.services.FILE.read_text("utf8")
+        self.assertNotIn("sk_mine", stored)
+        if sys.platform == "win32":
+            import base64
+
+            self.assertNotIn(b"sk_mine", base64.b64decode(json.loads(stored)["cartesia"]))
+        else:
+            self.assertEqual(self.services.FILE.stat().st_mode & 0o777, 0o600)
+        self.services.keep("cartesia", "")
+        self.assertEqual((self.services.key("cartesia"), self.services.FILE.read_text("utf8")), ("", "{}"))
+        self.services.FILE.write_text('{"cartesia": "broken"}', "utf8")
+        if sys.platform == "win32":
+            self.assertEqual(self.services.key("cartesia"), "")
+
+    def test_the_key_never_follows_a_redirect(self) -> None:
+        other, stolen = self.serve(200)
+        url, got = self.serve(302, headers=[("Location", other)])
+        with self.assertRaises(OSError):
+            self.services._open("elevenlabs", "sk_mine", url)
+        self.assertEqual(([x["xi-api-key"] for x in got], stolen), (["sk_mine"], []))
+
+    def test_answers_of_the_service_are_understood(self) -> None:
+        s = self.services
+        for code, body, kind in ((401, b"{}", s.BadKey), (401, b'{"detail":{"status":"quota_exceeded"}}', s.NoCredit), (429, b"", s.NoCredit), (500, b"", OSError)):
+            url, _ = self.serve(code, body)
+            with self.assertRaises(OSError) as e:
+                s._open("cartesia", "sk_mine", url)
+            self.assertIs(type(e.exception), kind)
+            self.assertNotIn("sk_mine", str(e.exception))
+        for bad in ("", "a b", "a\nX: y", "anahtarım"):
+            with self.assertRaises(s.BadKey):
+                s._open("cartesia", bad, "http://127.0.0.1:1/")
+
+    def test_the_window_checks_the_key_and_saves_the_choice(self) -> None:
+        import voice_window
+
+        saved = mock.Mock()
+        w = voice_window.VoiceWindow(saved)
+        self.addCleanup(w.deleteLater)
+        save = w.buttons.button(voice_window.QDialogButtonBox.Save)
+        w.service.setCurrentIndex(w.service.findData("cartesia"))
+        w.key.setText("sk_wrong")
+        with mock.patch.object(self.services, "voices", side_effect=self.services.BadKey("Cartesia")):
+            w.ask()
+            self.assertTrue(_spin(5000, lambda: w.check.isEnabled()))
+        self.assertIn("Cartesia", w.state.text())
+        self.assertFalse(save.isEnabled())
+        w.key.setText("sk_mine")
+        with mock.patch.object(self.services, "voices", return_value=[("v1", "Ada"), ("v2", "Can")]):
+            w.ask()
+            self.assertTrue(_spin(5000, lambda: w.voice.count() == 2))
+        w.voice.setCurrentIndex(1)
+        self.assertTrue(save.isEnabled())
+        w.save()
+        got = self.prefs.load()
+        self.assertEqual((got["voice_service"], got["voice_id"], self.services.key("cartesia")), ("cartesia", "v2", "sk_mine"))
+        saved.assert_called_once()
+        w.key.setText("")
+        w.edited()
+        w.save()  # an emptied box forgets the key and goes back to the computer
+        self.assertEqual((self.prefs.load()["voice_service"], self.services.key("cartesia")), ("", ""))
 
 
 class DeafMicrophoneTest(unittest.TestCase):

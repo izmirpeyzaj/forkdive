@@ -21,7 +21,7 @@ if "--engine" in sys.argv:                               # arayüz kütüphanesi
 from PySide6.QtCore import QLockFile, QObject, QProcess, QTimer, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
-import apps_index, bubble, halo, i18n, keys, live, models, prefs, voice
+import apps_index, bubble, halo, i18n, keys, live, models, prefs, voice, voice_window
 from i18n import t
 
 
@@ -56,6 +56,7 @@ class Core(QObject):
         self.pulse = QTimer(self); self.pulse.timeout.connect(self.check_engine); self.pulse.start(15000)
         self.bubble = bubble.Bubble(); self.halo = halo.Halo()
         self.voice = voice.Voice(self.hushed.emit); self.hushed.connect(self.on_hushed)
+        self.voice_window = None
         self.voiceless = False            # the missing voice was mentioned already
         self.deaf_timer = QTimer(self); self.deaf_timer.setSingleShot(True); self.deaf_timer.timeout.connect(live.deaf.clear)
         self.heard.connect(self.on_live); self.said.connect(self.on_hold)
@@ -166,7 +167,10 @@ class Core(QObject):
         if not self.voice.talking: self.deaf_timer.start(400)      # a newer answer may have begun
         if error and not self.voiceless and not self.closing:
             self.voiceless = True
-            self.note(t("note.no_voice") if isinstance(error, voice.NoVoice) else t("note.voice_failed", error=str(error)[:120]), 15)
+            if isinstance(error, voice.NoVoice): text = t("note.no_voice")
+            elif isinstance(error, voice.Switched): text = t("note.voice_switched", reason=voice_window.reason(error.args[0]))
+            else: text = t("note.voice_failed", error=str(error)[:120])
+            self.note(text, 15)
 
     def hush(self):
         self.voice.stop()
@@ -177,6 +181,11 @@ class Core(QObject):
         prefs.save({"spoken": bool(on)}); self.voiceless = False
         if on: self.speak(t("note.spoken"))
         else: self.hush()
+
+    def choose_voice(self, saved):
+        """Open the window for the voice, or bring the open one to the front."""
+        if not self.voice_window or not self.voice_window.isVisible(): self.voice_window = voice_window.VoiceWindow(saved)
+        self.voice_window.show(); self.voice_window.raise_(); self.voice_window.activateWindow()
 
     def gone(self, p):
         if p is not self.engine: return
@@ -375,7 +384,12 @@ def core_main():
         tray.setToolTip("Forkdive" + (" · " + i18n.shortcut(name) if name else ""))
     words(); core.translated.connect(words)
     aloud = QAction(menu); aloud.setCheckable(True); aloud.setChecked(prefs.load()["spoken"]); aloud.toggled.connect(core.set_spoken)
-    menu.insertAction(actions[1][0], aloud); actions.append((aloud, "bar.spoken")); words()
+    menu.insertAction(actions[1][0], aloud); actions.append((aloud, "bar.spoken"))
+    def chosen():                                        # a chosen voice is meant to be heard
+        if aloud.isChecked(): core.set_spoken(True)
+        else: aloud.setChecked(True)
+    pick = QAction(menu); pick.triggered.connect(lambda: core.choose_voice(chosen))
+    menu.insertAction(actions[1][0], pick); actions.append((pick, "bar.voice")); words()
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: bridge.emit({"t": "toggle"}) if r == QSystemTrayIcon.Trigger else None)
     tray.show()
