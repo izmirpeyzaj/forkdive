@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 import hands, i18n, memory, prefs, risk, tabs
 from hands import Interrupted
 from i18n import t
+import instant
 from freefall.providers import chatgpt as c
 from freefall.types import Frame
 
@@ -333,6 +334,13 @@ def perform(verb, arg, shot):
         x, y, w, h = all_[n - 1]; hands.move(x + w / 2, y + h / 2)
 
 
+def do_instant(verb, arg):
+    """One instant command, where the pointer and the focus are."""
+    if verb == "scroll": hands.scroll(*hands.cursor(), arg)
+    elif verb == "key": hands.tap(arg)
+    elif verb == "open": hands.open_app(arg)
+
+
 async def quick(fn, *args, seconds=20):
     """Ekranı okuyan kısa bir iş. Donmuş bir sürücü ya da pencere görevi sonsuza dek bekletmesin."""
     try:
@@ -364,6 +372,8 @@ class Engine:
         self.next = None              # durdurmanın hemen ardından gelen istek
         self.fresh = False            # süren turun görmediği yeni bir talimat var
         self.memory = memory.Memory()
+        self.simple = False           # a new request that may need no model
+        self.last = None              # the instant commands of the request before, for "again"
         self.watch = hands.Watcher(on_user=lambda: hands.interrupt("user"),
                                    on_stop=lambda: self.loop.call_soon_threadsafe(self.stop))
 
@@ -384,7 +394,7 @@ class Engine:
                 self.log.append(f"[user: {text}]")
             else:
                 self.requests, self.log, self.notes, self.note = [], [], [], ""
-            self.requests.append(text)
+            self.requests.append(text); self.simple = len(self.requests) == 1
             if self.active:
                 self.fresh = True; hands.interrupt("steer"); self.cancel()
             else:
@@ -436,7 +446,10 @@ class Engine:
             self.active, self.stopped = True, False
             s = prefs.load()
             i18n.use(s["language"]); hands.speed = s["cursor"]; self.watch.ignore = {s["ptt_vk"]}
-            hands.resume(); self.watch.on(); hands.awake(True)
+            hands.resume()
+            simple, self.simple = self.simple, False
+            if simple and await self.instant(self.requests[0]): continue
+            self.watch.on(); hands.awake(True)
             self.memory.begin(self.requests)
             try:
                 if need := await self.permissions():
@@ -453,6 +466,33 @@ class Engine:
                 text, self.next = self.next, None; self.message({"c": "goal", "text": text})
             if not self.wake.is_set():
                 with contextlib.suppress(Exception): await self.brain.warm()
+
+    async def instant(self, text):
+        """Do a simple request at once, without the model. False: the model has to look, also after a stop or new words."""
+        did, last, self.last = False, self.last, None
+        try:
+            lines = await quick(self.simple_lines, text, last)
+            if not lines or any(not p["ok"] for p in await asyncio.to_thread(hands.permissions)): return False
+            for verb, arg in lines:
+                if self.stopped or self.fresh: break
+                await quick(do_instant, verb, arg); did = True; emit("act", describe(verb, str(arg)))
+        except (Interrupted, ValueError, OSError): lines = None
+        if not lines or self.stopped or self.fresh:
+            if did: self.log.append("(a part of this was already done: " + "; ".join(describe(v, str(a)) for v, a in lines or []) + ")")
+            return False
+        self.active, self.last = False, lines
+        verb, arg = lines[0]
+        if verb == "open": self.memory.begin(self.requests); self.memory.end("done", arg)      # the rest would only push useful requests out of the memory
+        emit("done", t("engine.opening", name=arg) if verb == "open" else ""); return True
+
+    def simple_lines(self, text, last):
+        if not hands.ready(): return None
+        hands.load_apps()
+        lines = instant.match(text, last)
+        if lines and lines[0][0] == "open":          # already open: the model picks the right window or tab
+            name = lines[0][1].casefold().split()[-1]
+            if any(name in hands.title(h).casefold() for h in hands.windows()): return None
+        return lines
 
     async def permissions(self):
         """Eksik sistem izinlerini iste; hâlâ eksikse kullanıcıya söylenecek cümle, tamamsa boş yazı."""

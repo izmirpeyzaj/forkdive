@@ -98,6 +98,7 @@
   "engine.switched": "{old} kotası dolu, {name} modeline geçtim.",
   "engine.switched_signed_out": "{old} oturumu açık değil, {name} modeline geçtim.",
   "engine.lost": "Bu istekle ne yapacağımı bulamadım.",
+  "engine.opening": "{name} açılıyor.",
   "engine.no_answer": "{name} cevap vermedi. İnternet bağlantını kontrol et.",
   "engine.retrying": "Bağlantı koptu, gelince devam edeceğim.",
   "engine.locked": "Ekran kilitli ya da Windows onay istiyor. Açılınca devam edeceğim.",

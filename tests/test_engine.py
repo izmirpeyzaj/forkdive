@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "desktop"))
 import eyes, hands, memory, userdata
 
 
-QUICK = eyes.quick
+QUICK, MATCH = eyes.quick, eyes.instant.match
 
 
 class Brain:
@@ -63,6 +63,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         eyes.perform = perform
         async def settle(*a): pass
         eyes.settle = settle
+        p = mock.patch.object(eyes.instant, "match", return_value=None); self.match = p.start(); self.addCleanup(p.stop)
+        for n, v in (("load_apps", lambda: None), ("title", lambda h: "")): q = mock.patch.object(hands, n, v); q.start(); self.addCleanup(q.stop)   # the other tests are about the model
 
     def tearDown(self):
         for n, v in self.saved.items(): setattr(hands, n, v)
@@ -372,6 +374,59 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         hands.thumb = lambda rect: bytes(96 * 54); self.out.clear()
         await self.go(Brain(*["wait 0.01\n"] * 20, "done indi"), [(0, self.goal("y"))])
         self.assertEqual(self.out[-1], ("done", "indi"))
+
+    # --- instant commands ---
+    def instantly(self, do=None):
+        self.match.side_effect = MATCH; self.done = []
+        self.patch(do_instant=do or (lambda verb, arg: self.done.append((verb, arg))))
+        apps = [(eyes.instant.apps_index.norm(n), n, n) for n in ("Paint", "Google Chrome", "Not Defteri", "Hesap Makinesi", "Word", "WordPad", "Blender", "Uninstall Blender", "Steam", "Steam")]
+        apps[-1] = (*apps[-1][:2], "another")
+        p = mock.patch.object(eyes.instant.apps_index, "APPS", apps); p.start(); self.addCleanup(p.stop)
+
+    async def test_simple_request_needs_no_model(self):
+        self.instantly(); b = Brain("done model")
+        await self.go(b, [(0, self.goal("Aşağı kaydır.")), (0.2, self.goal("biraz daha")), (0.2, self.goal("Paint'i aç"))], until=3)
+        self.assertEqual(self.done, [("scroll", -6), ("scroll", -6), ("open", "Paint")]); self.assertEqual(b.prompts, [])
+        self.assertEqual([o for o in self.out if o[0] == "done"], [("done", ""), ("done", ""), ("done", eyes.t("engine.opening", name="Paint"))])
+        self.assertEqual([i["asked"] for i in memory.Memory().items], [["Paint'i aç"]])
+
+    async def test_open_application_and_unknown_words_go_to_the_model(self):
+        self.instantly(); hands.windows = lambda: [1]; hands.title = lambda h: "Adsız - Paint"
+        b = Brain("done a", "done b", "done c")
+        await self.go(b, [(0, self.goal("Paint'i aç")), (0.2, self.goal("faturayı bul")), (0.2, self.goal("bir daha"))], until=3)
+        self.assertEqual(self.done, []); self.assertEqual(len(b.prompts), 3)
+
+    async def test_failed_instant_command_goes_to_the_model(self):
+        def fail(verb, arg): raise OSError("olmadı")
+        self.instantly(fail); b = Brain("done model")
+        await self.go(b, [(0, self.goal("aşağı kaydır"))])
+        self.assertEqual(self.out[-1], ("done", "model"))
+
+    async def test_answer_to_a_question_is_never_an_instant_command(self):
+        self.instantly(); b = Brain("ask Hangisi?", "done oldu")
+        await self.go(b, [(0, self.goal("faturayı bul")), (0.2, self.goal("sonraki sekme"))], until=2)
+        self.assertEqual(self.done, []); self.assertIn("- sonraki sekme", b.prompts[1])
+
+    async def test_stop_and_new_words_during_an_instant_command(self):
+        slow = lambda verb, arg: time.sleep(0.3)
+        self.instantly(slow); b = Brain("done model")
+        await self.go(b, [(0, self.goal("sesi aç")), (0.1, lambda e: e.stop())])
+        self.assertEqual([k for k, _ in self.out if k in ("done", "stopped")], ["stopped"]); self.assertEqual(b.prompts, [])
+        self.out.clear(); await self.go(b, [(0, self.goal("aşağı kaydır")), (0.1, self.goal("sonra başlığı oku"))])
+        self.assertIn("- aşağı kaydır\n- sonra başlığı oku", b.prompts[0]); self.assertEqual(self.out[-1], ("done", "model"))
+
+    def test_only_plain_commands_are_instant(self):
+        self.instantly(); m = eyes.instant.match
+        yes = {"Aşağı kaydır.": ("scroll", -6), "sayfayı biraz aşağı kaydır": ("scroll", -3), "Yukarı çık": ("scroll", 6), "scroll down a lot": ("scroll", -15), "Scroll up": ("scroll", 6),
+               "Lütfen aşağı kaydır": ("scroll", -6), "Sonraki sekme": ("key", "ctrl+tab"), "önceki sekmeye geç": ("key", "ctrl+shift+tab"), "geri al": ("key", eyes.instant.CMD + "+z"),
+               "Paint'i aç": ("open", "Paint"), "Paint aç": ("open", "Paint"), "Chrome'u aç": ("open", "Google Chrome"), "not defterini aç": ("open", "Not Defteri"),
+               "open Paint please": ("open", "Paint"), "Word'ü aç": ("open", "Word"), "Blender'ı aç": ("open", "Blender"), "Hesap Makinesi'ni aç": ("open", "Hesap Makinesi")}
+        for text, want in yes.items(): self.assertEqual((m(text) or [None])[0], want, text)
+        for text in ("", "Hayır.", "Altyazı M.K.", "devam et", "kapat", "sekmeyi kapat", "Paint'i kapat", "Paint'i aç ve daire çiz", "YouTube'u aç", "Wor aç", "Steam'i aç", "geri alma", "geri",
+                     "aşağıdaki linki aç", "aşağı kaydırma", "listede aşağı kaydırıp son adı oku", "sesi açma", "kopyala ve Ahmet'e gönder", "yeni sekmede YouTube aç", "bir daha", "Blender'ı kaldır",
+                     "open the last file", "scroll down and read it", "don't scroll down"):
+            self.assertIsNone(m(text), text)
+        self.assertEqual(m("bir daha", [("scroll", 6)]), [("scroll", 6)])
 
     async def test_locked_screen_waits_and_then_goes_on(self):
         open_ = []; hands.ready = lambda: bool(open_)

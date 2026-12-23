@@ -299,14 +299,20 @@ def write(text):
     native.write(text[:4000])
 
 
-@guarded
-def open_app(name):
-    """Yüklü uygulamayı adıyla aç (Başlat menüsü dizini); bulunamazsa Başlat aramasına yaz."""
+def load_apps():
+    """The list of installed applications, from its file when this process has not read it yet."""
     import apps_index
     if not apps_index.APPS:
         with contextlib.suppress(OSError, ValueError):
             apps_index._set(json.loads(apps_index.CACHE.read_text(encoding="utf8")))
     if not apps_index.APPS and sys.platform != "win32": apps_index.refresh()
+
+
+@guarded
+def open_app(name):
+    """Yüklü uygulamayı adıyla aç (Başlat menüsü dizini); bulunamazsa Başlat aramasına yaz."""
+    import apps_index
+    load_apps()
     hit = apps_index.find(name)
     if hit:
         apps_index.launch(hit[1]); return hit[0]

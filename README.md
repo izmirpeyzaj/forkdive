@@ -22,7 +22,7 @@ Say "open Paint" or "go back to the YouTube tab". Forkdive looks at the screen, 
 
 1. Install the [Codex CLI](https://github.com/openai/codex) or [Claude Code](https://code.claude.com) and sign in. Forkdive uses that sign-in and stores no keys.
 2. Install Forkdive and start it. The first start downloads a speech model once: 190 MB, or 574 MB on a computer with a supported graphics card.
-3. Hold **F8**, talk, and let go. You can also type in the bar. Change the key, the model and the speed in Settings.
+3. Hold **F8**, talk, and let go. You can also type in the bar. Simple requests such as "scroll down", "next tab" or "open Paint" run at once, without the model. Change the key, the model and the speed in Settings.
 
 The installers are not signed yet, so your system warns you:
 

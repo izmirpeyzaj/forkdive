@@ -98,6 +98,7 @@
   "engine.switched": "The {old} quota is used up, so I switched to {name}.",
   "engine.switched_signed_out": "{old} is not signed in, so I switched to {name}.",
   "engine.lost": "I could not work out what to do with this request.",
+  "engine.opening": "Opening {name}.",
   "engine.no_answer": "{name} did not answer. Check the internet connection.",
   "engine.retrying": "The connection dropped. I will carry on when it is back.",
   "engine.locked": "The screen is locked or Windows is asking for approval. I will carry on when it opens.",
