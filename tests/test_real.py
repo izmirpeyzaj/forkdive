@@ -46,6 +46,12 @@ class RealTest(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"pencere beklenen duruma gelmedi: {self.state()}")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows")
+    def test_reads_the_name_of_a_button(self):
+        import hands
+        s = self.state()
+        self.assertEqual(hands.label(*s["button"]), (50000, "Bas")); self.assertEqual(hands.label(*s["one"])[0], 50004)
+
     def test_engine_uses_the_desktop(self):
         import eyes, hands
         missing = [p for p in hands.permissions() if not p["ok"]]

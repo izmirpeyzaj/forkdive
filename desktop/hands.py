@@ -20,6 +20,19 @@ if sys.platform == "win32":
     is_own = native.is_own
 
 
+def _reads_labels():
+    """(label, focused) where the system tells the names of controls, else (None, None)."""
+    if sys.platform != "win32": return None, None
+    import tabs                                                  # noqa: F401  (first: wintabs needs it)
+    from osal import wintabs
+    def label(x, y):
+        with clear_way((x, y)): return wintabs.label(x, y)       # what the click will hit, not Forkdive's own bar above it
+    return label, wintabs.focused
+
+
+label, focused = _reads_labels()
+
+
 class Interrupted(Exception):
     """Hareket yarıda kesildi. reason: "user" (kullanıcı dokundu), "steer" (yeni talimat) veya "stop"."""
     def __init__(self, reason):

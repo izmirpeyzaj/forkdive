@@ -4,6 +4,7 @@ from ctypes import wintypes as wt
 TAB, TAB_ITEM, DOCUMENT, EDIT = 50018, 50019, 50030, 50004
 P_TYPE, P_NAME, P_RECT, P_SELECTED, P_VALUE = 30003, 30005, 30001, 30079, 30045
 SELECTION_ITEM = 10010
+PRESSED = {50000, 50005, 50011, 50031}                     # button, link, menu item, split button
 CHILDREN, DESCENDANTS = 2, 4
 ole, aut = ct.OleDLL("ole32"), ct.WinDLL("oleaut32")
 
@@ -100,6 +101,16 @@ class Reader:
             if not level: break
         return []
 
+    def named(self, el):
+        """(control type, name) of an element, or of the button, link or menu item it is a part of."""
+        kind, name = self.prop(el, P_TYPE, now=True), self.prop(el, P_NAME, now=True) or ""
+        walker, up = self.uia.get(14), el
+        for _ in range(4):
+            if self.prop(up, P_TYPE, now=True) in PRESSED: return self.prop(up, P_TYPE, now=True), self.prop(up, P_NAME, now=True) or name
+            up = walker.get(3, up.p, types=(ct.c_void_p,))
+            if not up: break
+        return kind, name
+
     def pick(self, tab):
         pattern = tab.el.get(16, SELECTION_ITEM, types=(ct.c_int,))
         if not pattern: raise ValueError("this tab cannot be selected directly; click it")
@@ -138,3 +149,22 @@ def select(tab, timeout=1.5):
     try: ok = r.ask(lambda: r.pick(tab), timeout)
     except OSError: raise ValueError("that tab is gone; look at the list again")
     if not ok: raise ValueError("the tab did not change; click it instead")
+
+
+def _named(find, timeout):
+    r = _get()
+    def job():
+        el = find(r.uia)
+        return r.named(el) if el else (0, "")
+    try: return r.ask(job, timeout)
+    except (TimeoutError, OSError): return 0, ""
+
+
+def label(x, y, timeout=0.6):
+    """(control type, name) of what is at a point of the screen; (0, "") when the window does not tell."""
+    return _named(lambda uia: uia.get(7, wt.POINT(int(x), int(y)), types=(wt.POINT,)), timeout)
+
+
+def focused(timeout=0.6):
+    """The same for the control that gets the keys."""
+    return _named(lambda uia: uia.get(8), timeout)

@@ -34,7 +34,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.out, self.did = [], []
         memory.FILE.unlink(missing_ok=True)
-        self.saved = {n: getattr(hands, n) for n in ("grab", "thumb", "displays", "cursor", "front", "windows", "Watcher", "release_all", "permissions", "proc_name", "ready", "awake")}
+        self.saved = {n: getattr(hands, n) for n in ("grab", "thumb", "displays", "cursor", "front", "windows", "Watcher", "release_all", "permissions", "proc_name", "ready", "awake", "title", "label", "focused")}
         self.emit, self.perform, self.settle = eyes.emit, eyes.perform, eyes.settle
         test = self
         class Watcher:
@@ -53,6 +53,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         hands.permissions = lambda: []
         hands.ready = lambda: True; self.awake = []; hands.awake = self.awake.append
         hands.proc_name = lambda h: "chrome"
+        hands.title = lambda h: "pencere"; hands.label = lambda x, y: (0, ""); hands.focused = lambda: (0, "")
         hands.release_all = lambda: test.did.append("release")
         eyes.emit = lambda k, t="": test.out.append((k, t))
         def perform(verb, arg, shot):
@@ -183,6 +184,76 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_chatter_without_commands_ends(self):
         await self.go(Brain("Merhaba!", "Tabii.", "Olur."), [(0, self.goal("x"))])
+
+    # --- asking before risky actions ---
+    def press(self, name, kind=50000): hands.label = lambda x, y: (kind, name)
+    acts = property(lambda self: [d for d in self.did if d != "release"])
+
+    async def test_risky_button_waits_for_a_yes_and_is_pressed_once(self):
+        self.press("Gönder")
+        b = Brain("click 5 5\nclick 6 6\n", "click 5 5\n", "click 5 5\n")
+        await self.go(b, [(0, self.goal("Ahmet'e yaz")), (0.2, lambda e: self.assertEqual(self.acts, [])), (0, self.goal("Evet."))], until=2)
+        self.assertEqual(self.acts, ["click 5 5"])                                  # the third turn asks again
+        self.assertEqual([k for k, _ in self.out if k in ("ask", "done")], ["ask", "ask"])
+        self.assertIn("“Gönder”", next(x for k, x in self.out if k == "ask")); self.assertIn("The user said yes", b.prompts[1])
+
+    async def test_no_and_other_words_give_no_permission(self):
+        self.press("Sil")
+        for words, told in (("Hayır", "The user said no"), ("evet ama önce yedekle", "The user just said something new")):
+            self.did.clear(); self.out.clear(); b = Brain("click 5 5\n", "click 5 5\n")
+            await self.go(b, [(0, self.goal("temizle")), (0.2, self.goal(words))], until=2)
+            self.assertEqual(self.acts, [])
+            if told in ("The user said no",): self.assertIn(told, b.prompts[1])
+            else: self.assertNotIn("The user said yes", b.prompts[1])
+
+    async def test_a_yes_is_only_for_that_button_and_that_text(self):
+        for second, name in (("click 5 5\n", "Hesabı sil"), ("type başka\nclick 5 5\n", "Gönder")):
+            self.did.clear(); self.out.clear(); self.press("Gönder")
+            def yes(e, name=name): self.press(name); self.goal("evet")(e)
+            await self.go(Brain("click 5 5\n", second), [(0, self.goal("x")), (0.2, yes)], until=2)
+            self.assertNotIn("click 5 5", self.did); self.assertEqual(self.out[-1][0], "ask")
+
+    async def test_a_yes_does_not_outlive_a_stop(self):
+        self.press("Gönder")
+        b = Brain("click 5 5\n", "click 5 5\n")
+        await self.go(b, [(0, self.goal("x")), (0.2, lambda e: e.stop()), (0.1, self.goal("evet"))], until=3)
+        self.assertEqual(self.acts, [])
+
+    async def test_sent_is_not_reported_before_the_result_was_seen(self):
+        b = Brain("click 5 5\ndone Gönderildi", "done Şimdi gördüm")
+        await self.go(b, [(0, self.goal("Mesajı gönder"))])
+        self.assertEqual([o for o in self.out if o[0] == "done"], [("done", "Şimdi gördüm")]); self.assertIn("before seeing what it did", b.prompts[1])
+        self.out.clear(); await self.go(Brain("click 5 5\ndone Açtım"), [(0, self.goal("Menüyü aç"))])
+        self.assertEqual(self.out[-1], ("done", "Açtım"))
+
+    async def test_yes_to_the_models_own_question_allows_nothing(self):
+        self.press("Gönder")
+        await self.go(Brain("ask Emin misin?", "click 5 5\n"), [(0, self.goal("x")), (0.2, self.goal("evet"))], until=2)
+        self.assertEqual(self.acts, [])
+
+    async def test_enter_sends_only_in_a_chat_and_delete_only_outside_text(self):
+        hands.front = lambda: 7
+        cases = [("enter", "WhatsApp - Google Chrome", 50004, "Mesaj yaz", True), ("enter", "WhatsApp - Google Chrome", 50004, "Aratın veya ara", False),
+                 ("shift+enter", "WhatsApp - Google Chrome", 50004, "Mesaj yaz", False), ("enter", "Haberler - Google Chrome", 50004, "", False),
+                 ("ctrl+enter", "Yeni ileti - Gmail - Google Chrome", 50004, "", True), ("delete", "Belgeler", 50007, "rapor.docx", True),
+                 ("delete", "Not", 50030, "Metin", False), ("enter", "Uyarı", 50000, "Satın al", True), ("space", "Uyarı", 50000, "İptal", False)]
+        for key, title, kind, name, asks in cases:
+            hands.title = lambda h, v=title: v; hands.focused = lambda v=(kind, name): v
+            self.assertEqual(eyes.risk.check("key", key, None) is not None, asks, (key, title, name))
+
+    def test_names_of_risky_buttons(self):
+        yes = ["Gönder", "GÖNDER", "Gönder \u202a(Ctrl-Enter)\u202c", "Mesajı gönder", "Sil", "SİL", "Sil...", "Hesabı sil", "Satın al", "Hemen satın al",
+               "Siparişi onayla", "Kaldır", "Geri Dönüşüm Kutusu'nu boşalt", "Kaydetme", "Send", "Send now", "&Delete", "Delete\tDel", "Buy now",
+               "Place your order", "Uninstall", "Pay $12.99", "Don't save", "Don’t Save", "Post"]
+        no = ["", "Gönderen", "Gönderilenler", "Gönderilmiş öğeler", "Silgi", "Silinenler", "Kaydet", "İptal", "Aç", "Sent", "Sender", "Posts",
+              "Order by", "Format", "Payments", "Buyer guide", "Deleted items", "Resend settings", "Odev", "Yanıtla"]
+        self.assertEqual([n for n in yes if not eyes.risk.risky_name(n)], []); self.assertEqual([n for n in no if eyes.risk.risky_name(n)], [])
+
+    def test_only_a_clear_yes_is_a_yes(self):
+        a = eyes.risk.answer
+        for s in ("Evet.", "evet gönder", "Tamam", "OK", "yes please", "Olur, yap", "go ahead"): self.assertIs(a(s), True, s)
+        for s in ("Hayır.", "gönderme", "Dur!", "no", "evet yok gönderme", "don't send", "iptal"): self.assertIs(a(s), False, s)
+        for s in ("", "evet ama önce yedekle", "Altyazı M.K.", "lütfen", "it", "Paint'i aç"): self.assertIsNone(a(s), s)
 
     # --- uzun görevler ---
     def patch(self, **kw):

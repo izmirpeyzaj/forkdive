@@ -37,7 +37,7 @@ The installers are not signed yet, so your system warns you:
 
 On Wayland the desktop does not let apps see your mouse and keyboard, so only the Stop button works there.
 
-Forkdive tells the model not to spend money, delete data, message people or change account settings. That is an instruction, not a lock. Watch it while it works.
+On Windows, Forkdive reads the name of a button before it presses it. If it sends, posts, buys, deletes or uninstalls, it asks you, and goes on only after your yes. It cannot read every button, such as those in games or icons without a name. There, and on macOS and Linux, it relies on what it tells the model: do not spend money, delete data, message people or change account settings. That is an instruction, not a lock. Watch it while it works.
 
 ## Privacy
 
