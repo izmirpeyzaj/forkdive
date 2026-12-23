@@ -34,6 +34,7 @@ The installers are not signed yet, so your system warns you:
 - Press **Esc** twice, or the Stop button, to stop.
 - Touch the mouse or keyboard and Forkdive waits for you, then goes on from a fresh look at the screen.
 - Speak again while it works to change its course.
+- Want to hear the answers? Choose *Read answers aloud* in the menu of the tray icon. Forkdive uses the voices of your computer, and does not listen while it talks. **Esc** twice or the talk key cuts it.
 
 On Wayland the desktop does not let apps see your mouse and keyboard, so only the Stop button works there.
 

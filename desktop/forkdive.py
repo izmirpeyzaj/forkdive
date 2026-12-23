@@ -19,9 +19,9 @@ if "--engine" in sys.argv:                               # arayüz kütüphanesi
         eyes.run()
 
 from PySide6.QtCore import QLockFile, QObject, QProcess, QTimer, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
-import apps_index, bubble, halo, i18n, keys, live, models, prefs
+import apps_index, bubble, halo, i18n, keys, live, models, prefs, voice
 from i18n import t
 
 
@@ -32,6 +32,7 @@ class Core(QObject):
     ptt = Signal(bool)
     captured = Signal(object)
     fetched = Signal(object)
+    hushed = Signal(object)           # an answer was read to the end; an error, or None
     changed = Signal()
     translated = Signal()             # the interface language changed
 
@@ -54,6 +55,9 @@ class Core(QObject):
         self.resumes = self.silent = 0    # bu istekte kaç kez sürdürüldü; motor kaç yoklamadır sessiz
         self.pulse = QTimer(self); self.pulse.timeout.connect(self.check_engine); self.pulse.start(15000)
         self.bubble = bubble.Bubble(); self.halo = halo.Halo()
+        self.voice = voice.Voice(self.hushed.emit); self.hushed.connect(self.on_hushed)
+        self.voiceless = False            # the missing voice was mentioned already
+        self.deaf_timer = QTimer(self); self.deaf_timer.setSingleShot(True); self.deaf_timer.timeout.connect(live.deaf.clear)
         self.heard.connect(self.on_live); self.said.connect(self.on_hold)
         self.note_timer = QTimer(self); self.note_timer.setSingleShot(True); self.note_timer.timeout.connect(lambda: self.note(""))
         self.stop_timer = QTimer(self); self.stop_timer.setSingleShot(True); self.stop_timer.timeout.connect(self.restart_engine)
@@ -149,8 +153,30 @@ class Core(QObject):
 
     def speak(self, text, seconds=None):
         """Cevabı imlecin yanında göster; pencerenin yer seçemediği masaüstlerinde çubukta."""
+        if prefs.load()["spoken"]: self.read_aloud(text)
         if self.bubble.available: self.bubble.show(text, seconds)
         else: self.note(text, seconds or min(15, max(5, len(text.split()) * 0.5))); self.emit({"t": "peek"})
+
+    def read_aloud(self, text):
+        """The open microphone hears nothing until the voice has faded. While the user holds the talk key it stays silent."""
+        if self.hold or self.decoding or self.closing: return
+        if self.voice.say(text, i18n.code()): self.deaf_timer.stop(); live.deaf.set()
+
+    def on_hushed(self, error):
+        if not self.voice.talking: self.deaf_timer.start(400)      # a newer answer may have begun
+        if error and not self.voiceless and not self.closing:
+            self.voiceless = True
+            self.note(t("note.no_voice") if isinstance(error, voice.NoVoice) else t("note.voice_failed", error=str(error)[:120]), 15)
+
+    def hush(self):
+        self.voice.stop()
+        if self.closing: self.deaf_timer.stop(); live.deaf.clear()
+        else: self.deaf_timer.start(400)
+
+    def set_spoken(self, on):
+        prefs.save({"spoken": bool(on)}); self.voiceless = False
+        if on: self.speak(t("note.spoken"))
+        else: self.hush()
 
     def gone(self, p):
         if p is not self.engine: return
@@ -192,7 +218,7 @@ class Core(QObject):
         text = text.strip()
         if not text: return
         if not self.busy: self.settings_changed()
-        self.resumes = 0
+        self.resumes = 0; self.hush()
         if self.stale and not self.busy: self.restart_engine()
         if not self.engine: self.start_engine()
         self.note("")
@@ -205,7 +231,7 @@ class Core(QObject):
         if self.live: self.live.stop.set(); self.live = None
         if self.hold: self.hold.cancel(); self.hold = None
         self.decoding = False; live.level = 0.0
-        self.bubble.hide()
+        self.hush(); self.bubble.hide()
 
     def stop(self):
         """Dur: elini çek, dinlemeyi bırak."""
@@ -255,6 +281,7 @@ class Core(QObject):
 
     def on_ptt(self, down):
         if self.capturing: return
+        if down: self.hush()
         if down and not self.hold and not self.live and not self.decoding:
             self.emit({"t": "peek"})                     # çubuk odağı almadan görünsün
             if not self.voice_ready(): return
@@ -347,6 +374,8 @@ def core_main():
         name = core.keys.name if core.keys else ""
         tray.setToolTip("Forkdive" + (" · " + i18n.shortcut(name) if name else ""))
     words(); core.translated.connect(words)
+    aloud = QAction(menu); aloud.setCheckable(True); aloud.setChecked(prefs.load()["spoken"]); aloud.toggled.connect(core.set_spoken)
+    menu.insertAction(actions[1][0], aloud); actions.append((aloud, "bar.spoken")); words()
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: bridge.emit({"t": "toggle"}) if r == QSystemTrayIcon.Trigger else None)
     tray.show()

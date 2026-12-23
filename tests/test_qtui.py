@@ -291,6 +291,149 @@ for line in sys.stdin:
         self.assertFalse(self.core.busy)
 
 
+class SpokenAnswersTest(unittest.TestCase):
+    """Answers read aloud. A small program stands in for the voice, so the tests make no sound."""
+
+    SPEAKER = """
+import sys, time
+text = sys.stdin.buffer.read().decode("utf8")
+open(sys.argv[1], "a", encoding="utf8").write(text + chr(10))
+if "long" in text: time.sleep(30)
+sys.exit(3 if "mute" in text else 0)
+"""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        sys.modules.setdefault("sounddevice", mock.Mock())
+        import forkdive
+        import prefs
+        import voice
+
+        _app()
+        self.voice, self.live, folder = voice, forkdive.live, Path(tempfile.mkdtemp())
+        self.heard, script = folder / "heard.txt", folder / "speaker.py"
+        script.write_text(self.SPEAKER, "utf8")
+        self.languages: list[str] = []
+
+        def command(lang):
+            self.languages.append(lang)
+            return [sys.executable, str(script), str(self.heard)], {}
+
+        for p in (
+            mock.patch.object(prefs, "FILE", folder / "settings.json"),
+            mock.patch.object(voice, "command", command),
+            mock.patch.object(forkdive.models, "ready", lambda: Path("model")),
+            mock.patch.object(forkdive.Core, "start_engine", lambda self: None),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.core = forkdive.Core()
+        self.addCleanup(self.live.deaf.clear)
+        self.addCleanup(self.core.shutdown)
+
+    def lines(self) -> list[str]:
+        return self.heard.read_text("utf8").splitlines() if self.heard.exists() else []
+
+    def turn_on(self) -> None:
+        import prefs
+
+        prefs.save({"spoken": True})
+
+    def test_silent_unless_chosen(self) -> None:
+        self.core.on_engine("done", "Paint is open")
+        _spin(300, lambda: False)
+        self.assertEqual((self.languages, self.live.deaf.is_set()), ([], False))
+
+    def test_choosing_it_is_answered_aloud(self) -> None:
+        self.core.set_spoken(True)
+        self.assertTrue(_spin(10000, lambda: len(self.lines()) == 1))
+
+    def test_the_microphone_is_deaf_until_the_voice_has_faded(self) -> None:
+        self.turn_on()
+        self.core.on_engine("done", "Paint is open")
+        self.assertTrue(self.live.deaf.is_set())
+        self.assertTrue(_spin(10000, lambda: not self.live.deaf.is_set()))
+        self.assertEqual(self.lines(), ["Paint is open"])
+
+    def test_a_new_answer_cuts_the_old_one_and_stays_protected(self) -> None:
+        self.turn_on()
+        self.core.on_engine("say", "a long story")
+        self.assertTrue(_spin(10000, lambda: self.lines()))
+        first = self.core.voice.proc
+        self.core.on_engine("done", "another long story")
+        self.assertTrue(_spin(10000, lambda: len(self.lines()) == 2))
+        self.assertIsNotNone(first.wait(5))
+        self.core.on_hushed(None)  # the word that the first one ended comes late
+        _spin(600, lambda: False)
+        self.assertTrue(self.live.deaf.is_set())
+
+    def test_stop_a_new_request_and_the_talk_key_silence_it(self) -> None:
+        self.turn_on()
+        with mock.patch.object(self.core, "voice_ready", lambda: False):
+            for n, cut in enumerate((self.core.stop, lambda: self.core.ask("next"), lambda: self.core.on_ptt(True)), 1):
+                self.core.speak("a long story")
+                self.assertTrue(_spin(10000, lambda: len(self.lines()) == n))
+                proc = self.core.voice.proc
+                cut()
+                self.assertIsNotNone(proc.wait(5))
+                self.assertTrue(_spin(5000, lambda: not self.live.deaf.is_set()))
+
+    def test_a_missing_voice_is_mentioned_once(self) -> None:
+        self.turn_on()
+        with mock.patch.object(self.voice, "command", mock.Mock(side_effect=self.voice.NoVoice("tr"))):
+            self.core.speak("hello")
+            self.assertTrue(_spin(5000, lambda: self.core.text))
+            self.core.note("")
+            self.core.speak("hello again")
+            _spin(500, lambda: False)
+        self.assertEqual((self.core.text, self.live.deaf.is_set()), ("", False))
+
+    def test_text_is_made_fit_for_the_ear(self) -> None:
+        self.assertEqual(self.voice.spoken("**Bitti:** https://www.example.com/a/b?c=1 `açık`"), "Bitti: example.com açık")
+        self.assertEqual(self.voice.spoken("Bir cümle. " * 100)[-10:], "Bir cümle.")
+        self.assertLessEqual(len(self.voice.spoken("söz " * 400)), self.voice.LONGEST)
+        self.assertEqual([self.voice.language(x, "en") for x in ("Paint açıldı", "Paint is open")], ["tr", "en"])
+
+    def test_mac_voice_is_found_by_language(self) -> None:
+        listing = "Alex                en_US    # Hello\nBad News            en_US    # Hello\nEddy (German)       de_DE    # Hallo\nYelda               tr_TR    # Merhaba"
+        self.assertEqual([self.voice.mac_voice(x, listing) for x in ("en", "de", "tr")], ["Alex", "Eddy (German)", "Yelda"])
+        with self.assertRaises(self.voice.NoVoice):
+            self.voice.mac_voice("fr", listing)
+
+
+class DeafMicrophoneTest(unittest.TestCase):
+    def test_open_microphone_hears_silence_while_an_answer_is_read(self) -> None:
+        sys.modules.setdefault("sounddevice", mock.Mock())
+        import live
+
+        got: list[bytes] = []
+        session = live.Live(lambda ev: None)
+
+        class Mic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def read(self, n):
+                if len(got) == 1:
+                    live.deaf.set()
+                if len(got) == 2:
+                    live.deaf.clear()
+                if len(got) == 3:
+                    session.stop.set()
+                return b"\x01\x20" * n, False
+
+        self.addCleanup(live.deaf.clear)
+        vad = mock.Mock(_active=False)
+        vad.feed.side_effect = lambda data, **_: got.append(data) or []
+        with mock.patch.object(live.sd, "RawInputStream", lambda **_: Mic()), mock.patch.object(live, "EnergyVAD", lambda **_: vad):
+            session.listen()
+        self.assertEqual([any(x) for x in got], [True, False, True, True])
+
+
 class _PipeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         _app()
