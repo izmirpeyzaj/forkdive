@@ -99,6 +99,7 @@ def show(name):
 class Shot:
     def __init__(self, jpeg, width, height, rect):
         self.jpeg, self.width, self.height, self.rect = jpeg, width, height, rect
+        self.raw = None           # the same picture at full size, to see later what an action changed
         self.tabs = []            # o anda açık sekmeler (tabs.Tab), modele numarayla gösterilir
 
     def to_screen(self, px, py):
@@ -108,18 +109,28 @@ class Shot:
             raise ValueError(f"({px:g}, {py:g}) is outside the {self.width}x{self.height} picture")
         return x + (min(px, self.width - 1) + 0.5) * w / self.width, y + (min(py, self.height - 1) + 0.5) * h / self.height
 
+    def to_raw(self, px, py):
+        """Picture pixel -> pixel of the full-size picture."""
+        return px * self.raw.width / self.width, py * self.raw.height / self.height
+
     def to_picture(self, sx, sy):
         x, y, w, h = self.rect
         return round((sx - x) * self.width / w), round((sy - y) * self.height / h)
 
 
 def grab(rect, edge=1024):
-    img = _raw(rect)
+    raw = img = _raw(rect)
     s = edge / max(img.size)
     if s < 1:
         img = img.resize((round(img.width * s), round(img.height * s)), Image.LANCZOS, reducing_gap=2.0)
     buf = io.BytesIO(); img.save(buf, "JPEG", quality=74)
-    return Shot(buf.getvalue(), img.width, img.height, rect)
+    shot = Shot(buf.getvalue(), img.width, img.height, rect); shot.raw = raw
+    return shot
+
+
+def look(rect):
+    """The screen at full size and unchanged, so that even a ticked box can be noticed."""
+    return _raw(rect)
 
 
 def thumb(rect):

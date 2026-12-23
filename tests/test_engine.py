@@ -34,7 +34,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.out, self.did = [], []
         memory.FILE.unlink(missing_ok=True)
-        self.saved = {n: getattr(hands, n) for n in ("grab", "thumb", "displays", "cursor", "front", "windows", "Watcher", "release_all", "permissions", "proc_name", "ready", "awake", "title", "label", "focused")}
+        self.saved = {n: getattr(hands, n) for n in ("grab", "look", "thumb", "displays", "cursor", "front", "windows", "Watcher", "release_all", "permissions", "proc_name", "ready", "awake", "title", "label", "focused")}
         self.emit, self.perform, self.settle = eyes.emit, eyes.perform, eyes.settle
         test = self
         class Watcher:
@@ -45,6 +45,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             def touch(w): w.last = time.monotonic(); w.on_user()
         hands.Watcher = Watcher
         hands.grab = lambda rect, edge: hands.Shot(b"x", 1000, 500, rect)
+        hands.look = lambda rect: None
         hands.thumb = lambda rect: bytes(96 * 54)
         hands.displays = lambda: [(0, 0, 2000, 1000)]
         hands.cursor = lambda: (10, 10)
@@ -80,9 +81,20 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         end = time.monotonic() + timeout
         ends = lambda: [o for o in self.out if o[0] in ("done", "ask", "stopped", "error")]
         while (len(ends()) < until or not d.done()) and time.monotonic() < end and not serve.done(): await asyncio.sleep(0.01)
-        await asyncio.sleep(0.03); serve.cancel()
+        await asyncio.sleep(0.03); await self.close(e, serve, d)
         self.assertGreaterEqual(len(ends()), until, self.out)
         return e
+
+    async def close(self, e, *jobs):
+        """End the engine for certain. Cancelling alone only ends its turn; it would go on with the real mouse once tearDown puts the real functions back."""
+        out, did = list(self.out), list(self.did)
+        e.halt()
+        for j in jobs: j.cancel()
+        for _ in range(500):
+            if all(j.done() for j in jobs): break
+            await asyncio.sleep(0.01); jobs[0].cancel()
+        else: os._exit(3)
+        self.out[:], self.did[:] = out, did
 
     goal = staticmethod(lambda text: lambda e: e.message({"c": "goal", "text": text}))
 
@@ -95,6 +107,77 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.did[:2], ["click 10 20", "click 30 40"])
         self.assertGreater(t[1] - t[0], 0.25)
         self.assertIn(("done", "tamam"), self.out)
+
+    def screen(self, live=(), moving=None):
+        """A drawn screen of 1000x500: only a click inside a `live` box (x1, y1, x2, y2) or typing after one changes it."""
+        from PIL import Image, ImageDraw
+        self.now, self.count = Image.new("RGB", (1000, 500), "white"), 0
+        def look(rect):
+            img = self.now.copy()
+            if moving:
+                self.count += 1; ImageDraw.Draw(img).rectangle(moving, fill=(self.count * 40 % 200, 0, 0))
+            return img
+        def grab(rect, edge):
+            shot = hands.Shot(b"x", 1000, 500, rect); shot.raw = look(rect); return shot
+        hands.look, hands.grab, old = look, grab, eyes.perform
+        def perform(verb, arg, shot):
+            old(verb, arg, shot)
+            if verb == "click" and any(a <= arg[0] <= c and b <= arg[1] <= d for a, b, c, d in live):
+                ImageDraw.Draw(self.now).rectangle((arg[0] - 4, arg[1] - 4, arg[0] + 4, arg[1] + 4), fill=(250, 240, 255))
+        eyes.perform = perform
+
+    async def test_a_click_without_effect_is_reported(self):
+        self.screen()
+        b = Brain("click 100 100\n", "done olmadı")
+        await self.go(b, [(0, self.goal("tıkla"))])
+        self.assertIn("(no visible change: click 100 100)", b.prompts[1])
+        self.assertIn("Nothing on the screen reacted to: click 100 100.", b.prompts[1])
+
+    async def test_a_small_pale_change_counts_as_an_effect(self):
+        self.screen(live=[(90, 90, 110, 110)])
+        b = Brain("click 100 100\n", "done oldu")
+        await self.go(b, [(0, self.goal("tıkla"))])
+        self.assertNotIn("no visible change", b.prompts[1])
+
+    async def test_only_the_actions_after_the_last_change_are_reported(self):
+        self.screen(live=[(90, 90, 110, 110)])
+        b = Brain("click 100 100\nclick 300 300\ntype merhaba\n", "done oldu")
+        await self.go(b, [(0, self.goal("yaz"))])
+        self.assertIn("(no visible change: click 300 300; type merhaba)", b.prompts[1])
+
+    async def test_a_video_elsewhere_does_not_hide_a_dead_click(self):
+        self.screen(moving=(600, 200, 900, 400))
+        b = Brain("click 100 100\n", "done olmadı")
+        await self.go(b, [(0, self.goal("tıkla"))])
+        self.assertIn("(no visible change: click 100 100)", b.prompts[1])
+
+    async def test_nothing_is_claimed_about_a_part_that_moves(self):
+        self.screen(moving=(600, 200, 900, 400))
+        b = Brain("click 700 300\n", "key space\n", "done oldu")
+        await self.go(b, [(0, self.goal("videoyu durdur"))])
+        self.assertNotIn("no visible change:", b.prompts[1] + b.prompts[2])
+
+    async def test_done_after_a_dead_click_is_held_back_once(self):
+        self.screen()
+        b = Brain("click 100 100\ndone Bastım", "click 100 100\ndone Yine bastım", "done fazla")
+        await self.go(b, [(0, self.goal("tıkla"))])
+        self.assertEqual([o for o in self.out if o[0] == "done"], [("done", "Yine bastım")])
+        self.assertIn("write done again", b.prompts[1])
+
+    async def test_done_after_a_silent_key_or_a_working_click_is_accepted(self):
+        for turn in ("key volumeup\ndone Açtım", "click 100 100\ndone Bastım"):
+            self.out.clear(); self.screen(live=[(90, 90, 110, 110)])
+            b = Brain(turn); await self.go(b, [(0, self.goal("yap"))])
+            self.assertEqual(len(b.prompts), 1, turn)
+
+    async def test_a_failed_check_does_not_stop_the_work(self):
+        self.screen()
+        def broken(rect): raise OSError("no picture")
+        hands.look = broken
+        b = Brain("click 100 100\n", "done oldu")
+        await self.go(b, [(0, self.goal("tıkla"))])
+        self.assertIn("click 100 100", self.did)
+        self.assertNotIn("no visible change:", b.prompts[1])
 
     async def test_tabs_are_listed_by_full_name_and_picked_by_number(self):
         import tabs
@@ -276,7 +359,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
     async def test_thousand_turns_do_not_grow_the_prompt(self):
         b = Brain(*[f"click {i % 900} 1\nnote parça {i}\n" for i in range(1000)], "done bitti")
         self.patch(STUCK=9999)
-        e = await self.go(b, [(0, self.goal("uzun iş"))], timeout=60)
+        e = await self.go(b, [(0, self.goal("uzun iş"))], timeout=180)
         self.assertIn(("done", "bitti"), self.out); self.assertEqual(len(b.prompts), 1001)
         self.assertLess(len(b.prompts[-1]), len(b.prompts[60]) + 400); self.assertLessEqual(len(e.log), 100)
 

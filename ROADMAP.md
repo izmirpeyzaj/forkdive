@@ -17,7 +17,7 @@ What is planned, in order of importance. It has no dates. Want to take something
 
 - [x] **Ask before risky actions, on Windows.** Forkdive reads the button's name and waits for a yes before sending, buying or deleting.
 - [ ] **The same on macOS and Linux**, where it still depends on the model's own judgement. `desktop/risk.py` needs `label` and `focused` for them.
-- [ ] **Check each action.** Compare the screen before and after, and tell the model when a click did nothing.
+- [x] **Check each action.** The screen is compared before and after, and the model is told when a click did nothing.
 - [x] **Continue interrupted work.** After a crash the request goes on by itself; after a restart, say "continue".
 - [x] **Long jobs.** Progress notes, no 400-turn limit, waiting out a lost connection or a locked screen, and keeping the computer awake.
 - [ ] **Stop key on Wayland**, through the GlobalShortcuts portal.

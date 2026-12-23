@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 
-import hands, i18n, memory, prefs, risk, tabs
+import effect, hands, i18n, memory, prefs, risk, tabs
 from hands import Interrupted
 from i18n import t
 import instant
@@ -56,6 +56,10 @@ How to work:
 - Be quick and decisive. Give all the actions you are sure of in one turn, usually up to 6. You see the result in the next picture, so correct mistakes then instead of explaining.
 - If a request only needs an application opened, write open NAME and then done in the same turn.
 - Every line listed under your recent actions really happened, exactly once. Do not repeat a click that landed on the right spot just because nothing looks different: many buttons give no visible sign, and a second click presses them again. If all requested actions are listed and nothing on the screen contradicts them, write done.
+- After your actions the screen is compared for you. "(no visible change: ...)" in your recent actions means nothing on the screen reacted to them. First check in the picture where you aimed:
+  - You missed, or something covers it: aim better. It is greyed out: find out what is missing. It was a scroll: the end was reached. It may still be loading: wait.
+  - You hit the right spot: the press counts and may have worked silently (copy, volume, a game). Never press the same button again, not even a little beside it. Only a link, a tab or a text field may be clicked a second time.
+  - The request was only to press it: write done and say you pressed it. The request needs a result (saved, sent, changed) that you cannot see: check it once in another way that does not repeat the action; if there is still no sign, say in done that you pressed it but saw no confirmation. Never say it is saved, sent or changed.
 - When a visible result is expected (a window, text, a setting), check it in the picture before writing done. Never claim something you did not see.
 - When something clearly did not work, do it another way (keyboard instead of mouse, a menu, another route) rather than the same way again.
 - An application that is not visible is not out of reach: if it is in the list of open windows use show, otherwise open it.
@@ -364,6 +368,7 @@ class Engine:
         self.log = []                 # bu görevde yapılanlar
         self.notes = []               # modelin kendine yazdığı ilerleme notları
         self.still, self.seen, self.acted = 0, None, False    # ekranı değiştirmeyen turlar, ilk görüntüleri, son tur bir şey yaptı mı
+        self.effect, self.doubted = effect.Effect(), False    # did the actions change the screen; a "done" was already held back once
         self.spent = {}               # kotası dolan model türü -> ne zaman
         self.note = ""                # modele bir sonraki turda söylenecek not
         self.stopped = False
@@ -396,7 +401,7 @@ class Engine:
                 self.requests, self.log, self.notes, self.note = [], [], [], ""
             self.requests.append(text); self.simple = len(self.requests) == 1
             if self.active:
-                self.fresh = True; hands.interrupt("steer"); self.cancel()
+                self.effect.forget(); self.fresh = True; hands.interrupt("steer"); self.cancel()
             else:
                 self.wake.set()
         elif kind == "resume":
@@ -443,6 +448,7 @@ class Engine:
             await self.wake.wait(); self.wake.clear()
             if not self.requests: continue
             self.still, self.seen, self.acted = 0, None, False
+            self.effect.start(None); self.doubted = False
             self.active, self.stopped = True, False
             s = prefs.load()
             i18n.use(s["language"]); hands.speed = s["cursor"]; self.watch.ignore = {s["ptt_vk"]}
@@ -615,12 +621,27 @@ class Engine:
                 self.note = f"Nothing on the screen has changed during your last {self.still} turns of actions. Find out why, try a different way, or use ask."
         self.acted = False
 
+    def unmoved(self, picture):
+        """Tell the model when its last actions changed nothing. True if so."""
+        nothing, names = self.effect.nothing(picture), "; ".join(self.effect.quiet)
+        self.effect.forget()
+        if not nothing: return False
+        if self.log: self.log[-1] += f" (no visible change: {names})"
+        self.note = f"{self.note} Nothing on the screen reacted to: {names}. Find out why, without pressing the same button again.".strip()
+        return True
+
+    async def look(self, rect):
+        """The screen now, or None: a check that fails must never stop the work."""
+        try: return await quick(hands.look, rect, seconds=2)
+        except OSError: return None
+
     async def one_turn(self, n, edge):
         all_ = hands.displays()
         rect = all_[hands.current_display(all_)]
         shot, base, found = await asyncio.gather(quick(hands.grab, rect, edge), quick(hands.thumb, rect),
                                                  quick(lambda: tabs.read(hands.windows()[:8])))
         shot.tabs = found[:40]
+        self.unmoved(shot.raw); self.effect.start(shot.raw)
         self.progress(base)
         frame = Frame(shot.jpeg, shot.width, shot.height, time.monotonic())
         text = self.prompt(n, shot); self.note = ""; self.fresh = False
@@ -652,6 +673,9 @@ class Engine:
                     self.grant = None                       # one yes, one action
                 elif verb == "type": self.grant = None      # the text changed after the yes
                 hands.check()
+                points = [shot.to_raw(arg[i], arg[i + 1]) for i in range(0, len(arg) - 1, 2)][:1 if verb == "scroll" else None] if shot.raw and verb in effect.POINTED else []
+                if self.effect.follows(verb, points): self.effect.before(describe(verb, arg), verb, points, await self.look(rect))
+                elif verb not in ("wait", "move"): self.effect.forget()
                 job = asyncio.ensure_future(asyncio.to_thread(perform, verb, arg, shot))
                 try:
                     if not (await asyncio.wait({job}, timeout=SLOW))[0]:      # donmuş bir uygulama
@@ -668,10 +692,12 @@ class Engine:
                     await settle(base, rect, 3.0 if verb == "open" else 0.6); return True   # yeni pencereyi önce gör
                 return verb == "display"
             except Interrupted as e:
+                self.effect.forget()
                 if e.reason == "user":
                     self.note = "The user used the mouse or keyboard, so your remaining lines were dropped. The picture is fresh."
                 did.append(f"(interrupted by {e.reason})"); return True
             except (ValueError, OSError) as e:
+                self.effect.forget()
                 self.note = f"A command failed: {str(e)[:160]}. The lines after it were dropped."
                 did.append(f"(failed: {str(e)[:80]})"); return True
 
@@ -693,6 +719,15 @@ class Engine:
                 self.log.append(now); del self.log[:-100]
                 if len(self.log) > 2 and self.log[-2] == now and not self.note:
                     self.note = "You gave the same actions twice in a row. If nothing changed, try another way."
+        if end and end[0] == "done" and not self.doubted and any(not x.startswith("key ") for x in self.effect.quiet):
+            # "done" was written before the result could be seen. If nothing happened, let the model look once more. Keys such as volume are often silent.
+            until = time.monotonic() + 0.6
+            while dead := self.effect.nothing(now := await self.look(rect)):
+                if time.monotonic() > until: break
+                await asyncio.sleep(0.05)
+            if dead and self.unmoved(now):
+                self.doubted = True; self.note += " So the request was not closed yet. If it is finished, write done again and say only what you saw."
+                return None
         if end: return end
         if not did: return "idle"
         await settle(base, rect, 0.5)
