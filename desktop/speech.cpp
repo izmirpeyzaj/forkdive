@@ -1,10 +1,11 @@
 // Private stdin/stdout protocol: little-endian byte length followed by PCM16 (16 kHz mono) in, UTF-8 out.
 // forkdive-speech --probe            prints "gpu" or "cpu"
-// forkdive-speech MODEL [--cpu]      serves requests until stdin closes
+// forkdive-speech MODEL [--cpu]      serves requests until stdin closes; --cpu never touches the GPU driver
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -12,11 +13,59 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 #include "ggml-backend.h"
 #include "whisper.h"
 
 static void quiet(ggml_log_level, const char *, void *) {}
+
+// ggml_backend_load_all() also starts Vulkan, and some old GPU drivers never return from that.
+// With --cpu only the best CPU variant next to this program is loaded, picked the way ggml picks it.
+static void load_cpu_only() {
+#ifdef __APPLE__
+    ggml_backend_load_all();                              // one static file on the Mac, nothing to load
+#else
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    std::wstring self(MAX_PATH, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), (DWORD) self.size()));
+    fs::path dir = fs::path(self).parent_path();
+#else
+    std::error_code err;
+    fs::path dir = fs::canonical("/proc/self/exe", err).parent_path();
+#endif
+    fs::path best;
+    int top = 0;
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator(dir, ec)) {
+        auto name = entry.path().filename().string();
+        auto ext = entry.path().extension().string();
+        if (name.rfind("ggml-cpu", 0) != 0 && name.rfind("libggml-cpu", 0) != 0) continue;
+        if (ext != ".dll" && ext != ".so") continue;
+        int score = 0;
+#ifdef _WIN32
+        if (HMODULE lib = LoadLibraryW(entry.path().c_str())) {
+            if (auto fn = (int (*)()) GetProcAddress(lib, "ggml_backend_score")) score = fn();
+            FreeLibrary(lib);
+        }
+#else
+        if (void *lib = dlopen(entry.path().c_str(), RTLD_NOW | RTLD_LOCAL)) {
+            if (auto fn = (int (*)()) dlsym(lib, "ggml_backend_score")) score = fn();
+            dlclose(lib);
+        }
+#endif
+        if (score > top) top = score, best = entry.path();
+    }
+    if (best.empty()) return;                             // whisper then fails to start and Python says so
+#ifdef _WIN32
+    ggml_backend_load(best.filename().string().c_str());  // the program's folder is searched first; avoids the ANSI code page
+#else
+    ggml_backend_load(best.c_str());
+#endif
+#endif
+}
 
 static int serve(const char *model, bool gpu) {
     auto cfg = whisper_context_default_params();
@@ -49,14 +98,16 @@ static int serve(const char *model, bool gpu) {
 }
 
 static int run(const std::vector<std::string> &args) {
-    ggml_backend_load_all();
     if (args.empty()) return 1;
+    bool cpu = args.size() >= 2 && args[1] == "--cpu";
+    if (cpu) load_cpu_only();
+    else ggml_backend_load_all();
     if (args[0] == "--probe") {
         puts(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) ? "gpu" : "cpu");
         return 0;
     }
     whisper_log_set(quiet, nullptr);
-    return serve(args[0].c_str(), args.size() < 2 || args[1] != "--cpu");
+    return serve(args[0].c_str(), !cpu);
 }
 
 #ifdef _WIN32

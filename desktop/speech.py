@@ -35,6 +35,7 @@ class Decoder:
         self._drop()
         exe, model = runtime.speech_bin(), models.ready()
         if not model: raise SpeechError(t("speech.no_model"))
+        if models.kind() == "cpu": self.cpu = True    # ekran kartı yok ya da yoklamada takıldı: sürücüsüne hiç dokunma
         try:
             self.proc = subprocess.Popen([str(exe), str(model), *(["--cpu"] if self.cpu else [])], cwd=exe.parent,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **HIDDEN)
