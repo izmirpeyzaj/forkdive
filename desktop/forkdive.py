@@ -18,10 +18,10 @@ if "--engine" in sys.argv:                               # arayüz kütüphanesi
         import eyes
         eyes.run()
 
-from PySide6.QtCore import QLockFile, QObject, QProcess, QTimer, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QLockFile, QObject, QProcess, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
-import apps_index, bubble, halo, i18n, keys, live, models, prefs
+import apps_index, bubble, halo, i18n, keys, live, models, prefs, updates
 from i18n import t
 
 
@@ -32,6 +32,8 @@ class Core(QObject):
     ptt = Signal(bool)
     captured = Signal(object)
     fetched = Signal(object)
+    looked = Signal()                 # the answer about a newer version is in
+    renewed = Signal()                # self.update changed
     changed = Signal()
     translated = Signal()             # the interface language changed
 
@@ -61,6 +63,10 @@ class Core(QObject):
         self.stale = False                # izin verildi ya da değişti: motor yeniden başlamalı
         self.model = "ok" if models.ready() else "none"      # none, loading, ok
         self.cancel = threading.Event()
+        self.update = ""                  # a newer version, such as "1.2.0"
+        self.update_timer = QTimer(self); self.update_timer.timeout.connect(self.look_for_update)
+        self.tell_timer = QTimer(self); self.tell_timer.setSingleShot(True); self.tell_timer.timeout.connect(self.tell_update)
+        self.looked.connect(self.on_looked)
         self.ptt.connect(self.on_ptt); self.captured.connect(self.on_captured); self.fetched.connect(self.on_fetched)
 
     # --- durum ---
@@ -218,6 +224,39 @@ class Core(QObject):
     def clear(self):
         self.stop(); self.tell(c="clear"); self.note(t("note.cleared"), 3)
 
+    # --- new versions ---
+    def watch_updates(self):
+        """Look half a minute after the start, then every hour; updates.due() keeps the requests to one a day."""
+        QTimer.singleShot(30000, self.look_for_update); self.update_timer.start(3600 * 1000)
+
+    def look_for_update(self):
+        if self.closing or not prefs.load()["updates"]: return
+        if not updates.due(): self.on_looked(); return
+        def work():
+            try: updates.fetch()
+            except (OSError, ValueError): return             # no connection or a strange answer: the next hour tries again
+            self.looked.emit()
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_looked(self):
+        if self.closing: return
+        found = updates.newer(updates.load().get("latest")) if prefs.load()["updates"] else ""
+        if found != self.update: self.update = found; self.renewed.emit()
+        self.tell_update()
+
+    def tell_update(self):
+        """Say it once per version, and never over something else on the bar."""
+        if self.closing or not self.update or updates.load().get("told") == self.update: return
+        if self.busy or self.question or self.text or self.live or self.hold or self.decoding or self.capturing:
+            self.tell_timer.start(60000); return
+        updates.save(told=self.update)
+        self.note(t("note.new_version", version=self.update), 15); self.emit({"t": "peek"})
+
+    def set_updates(self, on):
+        prefs.save({"updates": bool(on)})
+        if on: self.look_for_update()
+        else: self.on_looked()
+
     # --- ses ---
     def toggle_live(self):
         if self.live:
@@ -341,12 +380,17 @@ def core_main():
     tray = QSystemTrayIcon(app.windowIcon())
     menu = QMenu()
     actions = [(menu.addAction("", lambda: bridge.emit({"t": "show"})), "bar.show"), (menu.addAction("", core.clear), "bar.new")]
+    menu.addSeparator()
+    fresh = menu.addAction("", lambda: QDesktopServices.openUrl(QUrl(updates.PAGE)))
+    checks = menu.addAction(""); checks.setCheckable(True); checks.setChecked(prefs.load()["updates"]); checks.toggled.connect(core.set_updates)
+    actions.append((checks, "bar.updates"))
     menu.addSeparator(); actions.append((menu.addAction("", lambda: bridge.quit()), "bar.quit"))
     def words():
         for action, key in actions: action.setText(t(key))
+        fresh.setVisible(bool(core.update)); fresh.setText(t("bar.new_version", version=core.update))
         name = core.keys.name if core.keys else ""
         tray.setToolTip("Forkdive" + (" · " + i18n.shortcut(name) if name else ""))
-    words(); core.translated.connect(words)
+    words(); core.translated.connect(words); core.renewed.connect(words)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: bridge.emit({"t": "toggle"}) if r == QSystemTrayIcon.Trigger else None)
     tray.show()
@@ -357,6 +401,7 @@ def core_main():
         core.note(t("note.shortcut_taken" if core.keys.name else "note.shortcut_none", taken=i18n.shortcut("Ctrl+Alt+Space"), name=i18n.shortcut(core.keys.name)))
     apps_index.load(); core.start_engine()
     if core.model == "none": core.fetch_model()
+    if runtime.FROZEN: core.watch_updates()              # a copy run from source is updated with git
     app.aboutToQuit.connect(core.shutdown)
     return app.exec()
 

@@ -12,7 +12,7 @@ FILE = userdata.DIR / "settings.json"
 BRAINS = ("auto", "codex", "claude")
 EFFORTS = ("low", "medium", "high")
 CURSORS = ("fast", "balanced", "deliberate")
-DEFAULTS = {"brain": "auto", "codex_model": "gpt-6.1-terra", "claude_model": "claude-haiku-5-5", "effort": "low", "ptt_vk": 0x77, "cursor": "balanced", "language": "auto"}
+DEFAULTS = {"brain": "auto", "codex_model": "gpt-6.1-terra", "claude_model": "claude-haiku-5-5", "effort": "low", "ptt_vk": 0x77, "cursor": "balanced", "language": "auto", "updates": True}
 
 # Claude Code CLI'da model listeleme komutu yok; güncel görsel destekli modeller.
 CLAUDE_MODELS = [
@@ -38,6 +38,7 @@ def clean(s):
     if s.get("effort") in EFFORTS: out["effort"] = s["effort"]
     if s.get("cursor") in CURSORS: out["cursor"] = s["cursor"]
     if s.get("language") in [c for c, _ in i18n.available()]: out["language"] = s["language"]
+    if isinstance(s.get("updates"), bool): out["updates"] = s["updates"]
     v = s.get("ptt_vk")
     if isinstance(v, int) and 3 <= v <= 254: out["ptt_vk"] = v
     for k in ("codex_model", "claude_model"):

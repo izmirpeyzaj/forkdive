@@ -11,7 +11,8 @@ What is planned, in order of importance. It has no dates. Want to take something
 - [ ] **Speech in other languages.** Whisper supports them, but `desktop/live.py` and `desktop/speech.cpp` ask for Turkish. Add a language choice to Settings and answer in the same language.
 - [ ] **Signed installers** for Windows and macOS, so the warnings go away. This needs paid certificates.
 - [ ] **Reports from real desktops.** GNOME, KDE, Sway, Hyprland, several monitors, fractional scaling. *Good first task: try it and open an issue with what you saw.*
-- [ ] **Updates from inside the app**, or at least a note that a new version exists.
+- [x] **A note when a new version exists**, with a link in the tray menu.
+- [ ] **Updates from inside the app.** Safer once the installers are signed.
 
 ## Next: safer and more reliable
 

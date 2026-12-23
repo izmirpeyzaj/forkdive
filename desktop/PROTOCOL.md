@@ -23,7 +23,7 @@ A local socket named `ForkdiveCore` (`\\.\pipe\ForkdiveCore` on Windows), one JS
 | `{"c":"voice"}` | Open or close the microphone |
 | `{"c":"abort"}` | Stop |
 | `{"c":"clear"}` | Forget the conversation |
-| `{"c":"settings","value":{"effort":"low"}}` | Save these settings: `brain`, `codex_model`, `claude_model`, `effort`, `cursor`, `language` |
+| `{"c":"settings","value":{"effort":"low"}}` | Save these settings: `brain`, `codex_model`, `claude_model`, `effort`, `cursor`, `language`, `updates` |
 | `{"c":"ptt_capture"}` | Use the next key or mouse button as the talk key |
 | `{"c":"refresh"}` | Search for CLIs and models again |
 | `{"c":"quit"}` | Close Forkdive |

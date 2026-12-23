@@ -291,6 +291,100 @@ for line in sys.stdin:
         self.assertFalse(self.core.busy)
 
 
+class UpdateTest(unittest.TestCase):
+    """A newer version is told once, at a quiet moment, and only when the user wants the checks. GitHub is a stand-in here."""
+
+    def setUp(self) -> None:
+        import io
+        import tempfile
+
+        sys.modules.setdefault("sounddevice", mock.Mock())
+        import forkdive
+        import prefs
+        import updates
+
+        _app()
+        self.updates, self.prefs, folder = updates, prefs, Path(tempfile.mkdtemp())
+        self.answer = {"tag_name": "v1.10.0", "html_url": "https://example.com/not-this"}
+        self.requests: list = []
+
+        def urlopen(req, **_):
+            self.requests.append(req)
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return io.BytesIO(json.dumps(self.answer).encode())
+
+        for p in (
+            mock.patch.object(prefs, "FILE", folder / "settings.json"),
+            mock.patch.object(updates, "FILE", folder / "updates.json"),
+            mock.patch.object(updates.runtime, "VERSION", "1.9.0"),
+            mock.patch.object(updates.models, "_context", lambda: None),
+            mock.patch.object(updates.urllib.request, "urlopen", urlopen),
+            mock.patch.object(forkdive.models, "ready", lambda: Path("model")),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.new_core = forkdive.Core
+        self.core = self.start()
+
+    def start(self):
+        core = self.new_core()
+        self.addCleanup(core.shutdown)
+        return core
+
+    def test_versions_are_compared_as_numbers(self) -> None:
+        for text, want in (("v1.10.0", "1.10.0"), ("2.0.0", "2.0.0"), ("v1.9.0", ""), ("v1.8.9", ""), ("v2.0.0-beta", ""), ("latest", ""), (None, ""), (7, "")):
+            self.assertEqual(self.updates.newer(text), want, text)
+
+    def test_a_newer_version_is_told_once_and_stays_in_the_menu(self) -> None:
+        renewed = mock.Mock()
+        self.core.renewed.connect(renewed)
+        self.core.look_for_update()
+        self.assertTrue(_spin(5000, lambda: self.core.update))
+        self.assertEqual((self.core.update, "1.10.0" in self.core.text), ("1.10.0", True))
+        renewed.assert_called_once()
+        again = self.start()
+        again.look_for_update()
+        self.assertEqual((again.update, again.text, len(self.requests)), ("1.10.0", "", 1))  # one request a day
+
+    def test_it_waits_while_forkdive_is_busy(self) -> None:
+        self.core.busy = True
+        self.core.look_for_update()
+        self.assertTrue(_spin(5000, lambda: self.core.update))
+        self.assertEqual(self.core.text, "")
+        self.core.busy = False
+        self.core.tell_update()
+        self.assertIn("1.10.0", self.core.text)
+
+    def test_turned_off_means_no_request(self) -> None:
+        self.core.set_updates(False)
+        self.core.look_for_update()
+        _spin(200, lambda: False)
+        self.assertEqual((self.requests, self.core.update), ([], ""))
+        self.core.set_updates(True)
+        self.assertTrue(_spin(5000, lambda: self.core.update))
+        self.core.set_updates(False)
+        self.assertEqual(self.core.update, "")
+        self.assertIs(self.prefs.load()["updates"], False)
+
+    def test_no_connection_or_a_strange_answer_is_silent_and_tried_again(self) -> None:
+        for bad in (OSError("offline"), self.updates.http.client.IncompleteRead(b""), {"message": "limit"}, [], {"tag_name": "nightly"}):
+            self.answer = bad
+            with self.assertRaises((OSError, ValueError)):
+                self.updates.fetch()
+            self.assertTrue(self.updates.due())
+        self.answer = {"tag_name": "v1.9.0"}
+        self.updates.fetch()
+        self.assertFalse(self.updates.due())
+        self.updates.save(checked=9e12)  # the clock was set back
+        self.assertTrue(self.updates.due())
+
+    def test_the_request_says_nothing_about_the_user(self) -> None:
+        self.updates.fetch()
+        req = self.requests[0]
+        self.assertEqual((req.full_url, req.data, dict(req.header_items())), (self.updates.LATEST, None, {"User-agent": "Forkdive", "Accept": "application/vnd.github+json"}))
+
+
 class _PipeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         _app()
