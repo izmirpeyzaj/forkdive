@@ -385,6 +385,16 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual((req.full_url, req.data, dict(req.header_items())), (self.updates.LATEST, None, {"User-agent": "Forkdive", "Accept": "application/vnd.github+json"}))
 
 
+def setUpModule() -> None:
+    """No test speaks unless it asks to, and none finds the keys of the person who runs them."""
+    import prefs
+
+    environ = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+    for p in (mock.patch.dict(prefs.DEFAULTS, spoken=False), mock.patch.dict(os.environ, environ, clear=True)):
+        p.start()
+        unittest.addModuleCleanup(p.stop)
+
+
 class _SpokenTestCase(unittest.TestCase):
     """A small program stands in for the voice, so the tests make no sound."""
 
@@ -614,6 +624,29 @@ class VoiceServicesTest(_SpokenTestCase):
         self.services.FILE.write_text('{"cartesia": "broken"}', "utf8")
         if sys.platform == "win32":
             self.assertEqual(self.services.key("cartesia"), "")
+
+    def test_a_key_in_the_environment_is_used_until_one_is_saved(self) -> None:
+        with mock.patch.dict(os.environ, CARTESIA_API_KEY="sk_env"):
+            self.assertEqual((self.services.key("cartesia"), self.services.key("elevenlabs")), ("sk_env", ""))
+            self.services.keep("cartesia", "sk_mine")
+            self.assertEqual(self.services.key("cartesia"), "sk_mine")
+
+    def test_the_service_that_has_a_key_reads(self) -> None:
+        s = self.prefs.load()
+        chosen = s["voice_service"], s["voice_id"]
+        with mock.patch.dict(os.environ, ELEVENLABS_API_KEY="sk_el"):
+            self.assertEqual(self.services.pick(*chosen), ("elevenlabs", "sk_el", self.services.VOICES["elevenlabs"]))
+            self.assertIsNone(self.services.pick("", ""))  # the computer was chosen
+            with mock.patch.dict(os.environ, CARTESIA_API_KEY="sk_ca"):
+                self.assertEqual(self.services.pick(*chosen), ("cartesia", "sk_ca", chosen[1]))
+
+    def test_without_a_key_the_computer_reads_and_nothing_goes_out(self) -> None:
+        self.turn_on()
+        with mock.patch.object(self.services, "speech") as speech:
+            self.core.speak("hello")
+            self.assertTrue(_spin(10000, lambda: self.lines()))
+        speech.assert_not_called()
+        self.assertEqual((self.lines(), self.core.text), (["hello"], ""))
 
     def test_the_key_never_follows_a_redirect(self) -> None:
         other, stolen = self.serve(200)

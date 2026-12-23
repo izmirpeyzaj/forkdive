@@ -9,6 +9,7 @@ import models, userdata
 FILE = userdata.DIR / "voice-keys.json"
 RATE = 24000                                  # 16-bit mono; higher rates need a paid plan at ElevenLabs
 NAMES = {"elevenlabs": "ElevenLabs", "cartesia": "Cartesia"}
+VOICES = {"cartesia": "fa7bfcdc-603c-4bf1-a600-a371400d2f8c", "elevenlabs": "EXAVITQu4vr4xnSDxMaL"}      # Leyla, Sarah: open to every account
 PAGES = {"elevenlabs": "https://elevenlabs.io/app/settings/api-keys", "cartesia": "https://play.cartesia.ai/keys"}
 
 
@@ -40,11 +41,19 @@ def _load():
 
 
 def key(service):
-    """The saved key, or "". One that was sealed by another Windows user cannot be opened and counts as missing."""
+    """The saved key, else the one in the environment (CARTESIA_API_KEY, ELEVENLABS_API_KEY), or "". A saved one that was sealed by another Windows user cannot be opened and counts as missing."""
     try:
         data = base64.b64decode(_load().get(service) or "")
-        return (_dpapi(data, False) if data and sys.platform == "win32" else data).decode("utf8")
-    except (OSError, ValueError, TypeError): return ""
+        saved = (_dpapi(data, False) if data and sys.platform == "win32" else data).decode("utf8")
+    except (OSError, ValueError, TypeError): saved = ""
+    return saved or os.environ.get(service.upper() + "_API_KEY", "").strip()
+
+
+def pick(service, voice):
+    """(service, key, voice) that reads: the chosen service, or the other one when only that has a key. None: the computer."""
+    if not service: return None
+    if value := key(service): return service, value, voice
+    return next(((s, value, VOICES[s]) for s in NAMES if s != service and (value := key(s))), None)
 
 
 def keep(service, value):

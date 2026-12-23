@@ -34,8 +34,8 @@ The installers are not signed yet, so your system warns you:
 - Press **Esc** twice, or the Stop button, to stop.
 - Touch the mouse or keyboard and Forkdive waits for you, then goes on from a fresh look at the screen.
 - Speak again while it works to change its course.
-- Want to hear the answers? Choose *Read answers aloud* in the menu of the tray icon. Forkdive uses the voices of your computer, and does not listen while it talks. **Esc** twice or the talk key cuts it.
-- Want a more natural voice? Choose *Voice for answers…* in the same menu and enter your own ElevenLabs or Cartesia key.
+- Forkdive reads its answers aloud and does not listen while it talks. Turn it off with *Read answers aloud* in the menu of the tray icon. **Esc** twice or the talk key cuts it.
+- The voice comes from Cartesia or ElevenLabs when you have a key: enter it under *Voice for answers…* in the same menu, or set `CARTESIA_API_KEY` or `ELEVENLABS_API_KEY`. With both, Cartesia reads. Without a key the voices of your computer read.
 
 On Wayland the desktop does not let apps see your mouse and keyboard, so only the Stop button works there.
 
@@ -49,7 +49,7 @@ On Windows, Forkdive reads the name of a button before it presses it. If it send
 | Your settings and recent requests | Pictures of your screen while a request runs |
 | Your sign-in | The names of open windows and tabs, and a summary of your last requests |
 
-If you choose an ElevenLabs or Cartesia voice, the text of the answers that are read goes to that service, through your own key. The key stays on your computer; Windows encrypts it, on macOS and Linux it is in a file only you can read.
+With a Cartesia or ElevenLabs key, unless you choose the voice of the computer, the text of the answers that are read goes to that service, through your own key. A key you enter stays on your computer; Windows encrypts it, on macOS and Linux it is in a file only you can read.
 
 There is no Forkdive account, server or telemetry. Screenshots are not saved.
 

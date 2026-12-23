@@ -64,6 +64,8 @@ class Choice(unittest.TestCase):
 
     def test_setting_is_kept_only_if_the_language_exists(self):
         self.assertEqual(prefs.clean({"language": "tr"})["language"], "tr")
+        self.assertEqual([prefs.clean({})[k] for k in ("brain", "voice_service")], ["claude", "cartesia"])
+        self.assertEqual(prefs.clean({"voice_service": ""})["voice_id"], "")      # the computer stays chosen
         for bad in ("xx", "../en", None, ["tr"]): self.assertEqual(prefs.clean({"language": bad})["language"], "auto")
 
     def test_labels_follow_the_language(self):

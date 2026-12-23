@@ -89,11 +89,12 @@ class Voice:
 
     def _serve(self, turn, text, lang):
         """Read with the chosen service. An error if it could not begin; then the computer reads instead."""
-        s = prefs.load(); service = s["voice_service"]
-        if not service: return False, None
+        s = prefs.load(); found = voice_services.pick(s["voice_service"], s["voice_id"])
+        if not found: return False, None      # the computer was chosen, or no service has a key
+        service, value, voice_id = found
         begun = False
         try:
-            with voice_services.speech(service, voice_services.key(service), s["voice_id"], text, lang) as sound:
+            with voice_services.speech(service, value, voice_id, text, lang) as sound:
                 left = b""
                 with speaker() as out:
                     while turn == self.turn and (block := sound.read(4096)):
