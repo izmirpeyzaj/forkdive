@@ -240,6 +240,53 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             await self.go(first, [(0, self.goal("x"))])
         self.assertIn("click 2 2", self.did); self.assertEqual([k for k, _ in self.out if k in ("say", "error")], ["say", "error"])
 
+    async def test_signed_out_claude_opens_the_sign_in_once_and_says_so(self):
+        b = Brain(eyes.SignedOut("giriş yap"), "done olmaz"); opened = []; b.sign_in = lambda: opened.append(1)
+        await self.go(b, [(0, self.goal("x"))])
+        self.assertEqual(self.out, [("error", "giriş yap")]); self.assertEqual(opened, [1])
+
+    async def test_signed_out_codex_falls_back_to_claude_in_auto(self):
+        class Terra(Brain): name = "gpt"
+        class Claude(Brain):
+            name = "Claude"
+            def __init__(s, *a): Brain.__init__(s, "done tamam")
+            def cut(s): pass
+        old = eyes.Engine.__init__
+        with mock.patch.object(eyes.Engine, "__init__", lambda e, brain, provider: old(e, brain, "auto")), \
+             mock.patch.object(eyes, "Terra", Terra), mock.patch.object(eyes, "Claude", Claude):
+            await self.go(Terra(RuntimeError("the Codex CLI is not signed in")), [(0, self.goal("x"))])
+        self.assertEqual(self.out, [("say", eyes.t("engine.switched_signed_out", old="ChatGPT", name="Claude")), ("done", "tamam")])
+
+    async def test_claude_reads_a_signed_out_answer_and_starts_afresh_next_time(self):
+        lines = [b'{"type":"result","is_error":true,"result":"Not logged in \xc2\xb7 Please run /login"}\n',
+                 b'{"type":"result","is_error":false,"result":"done tamam"}\n']
+        starts = []
+        async def drain(): pass
+        async def read(): return lines.pop(0)
+        async def start(c):
+            starts.append(1); c.turns = 0
+            c.proc = mock.Mock(returncode=None, stdin=mock.Mock(drain=drain), stdout=mock.Mock(readline=read))
+        self.patch(tempfile_dir=lambda: "")
+        with mock.patch.object(eyes.prefs, "claude_cli", return_value="claude"), mock.patch.object(eyes.Claude, "_start", start):
+            c = eyes.Claude(); self.addCleanup(os.unlink, c.sysfile); frame = mock.Mock(b64=lambda: "")
+            with self.assertRaises(eyes.SignedOut):
+                async for _ in c.stream("p", frame): pass
+            await c.warm(); self.assertEqual(len(starts), 1)
+            self.assertEqual([x async for x in c.stream("p", frame)], ["done tamam"])
+            self.assertEqual(len(starts), 2); self.assertFalse(c.signed_out)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows")
+    def test_claude_is_found_outside_path_newest_first(self):
+        root = Path(tempfile.mkdtemp()); env = {"LOCALAPPDATA": str(root / "l"), "APPDATA": str(root / "r")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(eyes.prefs, "which", return_value=None), \
+             mock.patch.object(Path, "home", return_value=root):
+            self.assertIsNone(eyes.prefs.claude_cli())
+            for v in ("2.1.99", "2.1.354"):
+                exe = root / "l/Claude-Data/x/claude-code" / v / "abc/claude.exe"; exe.parent.mkdir(parents=True); exe.touch()
+            self.assertIn("2.1.354", eyes.prefs.claude_cli())
+            exe = root / ".local/bin/claude.exe"; exe.parent.mkdir(parents=True); exe.touch()
+            self.assertEqual(eyes.prefs.claude_cli(), str(exe))
+
     async def test_nothing_changing_warns_the_model_then_asks_the_user(self):
         self.patch(STUCK=8)
         b = Brain(*[f"click {i} 1\n" for i in range(50)])

@@ -2,7 +2,7 @@
 
 Dosya: userdata.DIR/settings.json. Hem çekirdek hem motor okur; yalnızca standart kütüphane kullanır.
 """
-import json, os, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 from pathlib import Path
 import i18n, userdata
 from i18n import t
@@ -90,6 +90,19 @@ def which(name):
     return shutil.which(name + ".cmd") or shutil.which(name + ".exe") or shutil.which(name)
 
 
+def claude_cli():
+    """Claude Code: on PATH, where its installers put it, or the copy inside the Claude desktop app on Windows. None if absent."""
+    found = which("claude")
+    if found or sys.platform != "win32": return found
+    local, roaming = (Path(os.environ.get(k) or Path.home()) for k in ("LOCALAPPDATA", "APPDATA"))
+    for exe in (Path.home() / ".local/bin/claude.exe", roaming / "npm/claude.cmd"):       # installed, but PATH is older than that
+        if exe.is_file(): return str(exe)
+    def version(exe):
+        return max(([int(n) for n in part.split(".")] for part in exe.parts if re.fullmatch(r"\d+\.\d+\.\d+", part)), default=[])
+    apps = [*local.glob("Claude-Data/*/claude-code/*/*/claude.exe"), *roaming.glob("Claude/claude-code/*/claude.exe")]
+    return str(max(apps, key=version)) if apps else None
+
+
 def codex_native():
     """Codex CLI'nin doğrudan çalıştırılabilir codex.exe'si (npm kurulumunda .cmd yerine yerel ikili), yoksa None."""
     npm = Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai"
@@ -115,7 +128,7 @@ def codex_models(exe):
 
 def detect():
     """The CLIs on this computer and their models, without words. May take seconds (codex debug models)."""
-    codex, claude = which("codex"), which("claude")
+    codex, claude = which("codex"), claude_cli()
     return {
         "brains": [
             {"id": "auto", "available": bool(codex or claude), "models": []},

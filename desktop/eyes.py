@@ -138,6 +138,10 @@ class Terra:
         async for d in self.model.stream(msgs, images=[frame]):
             yield str(d)
 
+class SignedOut(RuntimeError):
+    """The CLI works, but nobody is signed in to it."""
+
+
 class Claude:
     """Claude modeli, kullanıcının aboneliğiyle Claude Code CLI üzerinden (API anahtarı yok).
     Tek kalıcı stream-json oturumu; bağlam büyümesin diye RESET adımda bir yenilenir."""
@@ -146,12 +150,13 @@ class Claude:
         self.model, self.effort = model, effort
         self.name = next((m["label"] for m in prefs.CLAUDE_MODELS if m["id"] == model), model)
         import tempfile
-        self.exe = prefs.which("claude")
+        self.exe = prefs.claude_cli()
         if not self.exe:
             raise RuntimeError(t("engine.no_cli"))
         fd, self.sysfile = tempfile.mkstemp(suffix=".txt", prefix="forkdive-")
         os.write(fd, SYSTEM.encode("utf8")); os.close(fd)
         self.proc = None; self.turns = 0; self.busy = False; self.cutting = None
+        self.signed_out = False; self.login = None
     async def _start(self):
         await self.close()
         self.proc = await asyncio.create_subprocess_exec(
@@ -165,8 +170,14 @@ class Claude:
     async def warm(self):
         """Bir sonraki istek beklemesin: CLI kapalıysa ya da bağlamı dolmaya yakınsa şimdiden yenile."""
         if self.cutting: await self.cutting
+        if self.signed_out: return                   # the next request starts a new CLI, which reads the new sign-in
         if self.proc is None or self.proc.returncode is not None or self.turns > self.RESET // 2:
             await self._start()
+    def sign_in(self):
+        """Open Claude Code's own sign-in in a console window (Windows). Forkdive never sees the credentials."""
+        if sys.platform != "win32" or self.login and self.login.poll() is None: return
+        with contextlib.suppress(OSError):
+            self.login = subprocess.Popen([self.exe, "auth", "login"], creationflags=subprocess.CREATE_NEW_CONSOLE)
     def cut(self):
         """Yarım kalan yanıtı arka planda durdur; sıradaki istek bunun bitmesini bekler."""
         if self.busy and not self.cutting:
@@ -188,7 +199,7 @@ class Claude:
     async def stream(self, prompt, frame):
         """Modelin yazdığı metni parça parça verir: satırlar yazıldıkça uygulanabilsin."""
         if self.cutting: await self.cutting
-        if self.proc is None or self.proc.returncode is not None or self.turns >= self.RESET:
+        if self.proc is None or self.proc.returncode is not None or self.turns >= self.RESET or self.signed_out:
             await self._start()
         self.turns += 1
         msg = {"type": "user", "message": {"role": "user", "content": [
@@ -209,6 +220,9 @@ class Claude:
                     got = True; yield d["text"]
             elif e.get("type") == "result":
                 self.busy = False
+                self.signed_out = bool(e.get("is_error")) and bool(re.search(r"not logged in|/login", str(e.get("result")), re.I))
+                if self.signed_out:
+                    raise SignedOut(t("engine.claude_sign_in" if sys.platform == "win32" else "engine.claude_sign_in_terminal"))
                 if e.get("is_error"):
                     raise RuntimeError("Claude: " + str(e.get("result"))[:200])
                 if not got: yield str(e.get("result") or "")
@@ -233,9 +247,13 @@ def limited(e):
     s = str(e).lower()
     return "usage limit" in s or "rate limit" in s or "quota" in s
 
+def signed_out(e):
+    return isinstance(e, SignedOut) or "not signed in" in str(e).lower()
+
 def explain(e, name):
     """Hatayı kullanıcının anlayacağı ve bir sonraki adımı söyleyen bir cümleye çevir."""
     if isinstance(e, TimeoutError) and not str(e): return t("engine.no_answer", name=name)
+    if isinstance(e, SignedOut): return str(e)
     if not limited(e): return f"{name}: {e}"[:300]
     m = re.search(r"(\d{1,2}):(\d\d) ?([AP]M)", str(e))
     when = t("engine.limit_until", time=f"{int(m[1]) % 12 + 12 * (m[3] == 'PM'):02d}:{m[2]}") if m else ""
@@ -414,6 +432,7 @@ class Engine:
                     await self.work(EDGE[s["effort"]])
             except Exception as e:
                 self.memory.end("failed", str(e)[:200]); emit("error", explain(e, self.brain.name))
+                if isinstance(e, SignedOut): self.brain.sign_in()
             finally:
                 self.active = False
                 self.watch.off(); hands.release_all(); hands.awake(False)
@@ -446,8 +465,8 @@ class Engine:
             except Exception as e:
                 if self.stopped: continue
                 self.note = self.note or kept            # model bu notu hiç görmedi
-                if limited(e):
-                    if not await self.switch(): raise
+                if limited(e) or signed_out(e):
+                    if not await self.switch("engine.switched" if limited(e) else "engine.switched_signed_out"): raise
                     continue
                 fails += 1
                 if fails > len(waits) or fails > len(FIRST) and LASTING.search(str(e)): raise
@@ -473,8 +492,8 @@ class Engine:
         self.memory.end(state, text, self.log)
         emit(kind, text)
 
-    async def switch(self):
-        """Kota doldu: "otomatik" seçiliyse öbür modele geç. Onun da kotası az önce dolduysa False."""
+    async def switch(self, why):
+        """Kota doldu ya da oturum kapalı: "otomatik" seçiliyse öbür modele geç. Onun da kotası az önce dolduysa False."""
         if self.provider != "auto": return False
         old, new = ("ChatGPT", Claude) if isinstance(self.brain, Terra) else ("Claude", Terra)
         self.spent[type(self.brain)] = time.monotonic()
@@ -483,7 +502,7 @@ class Engine:
         try: brain = await asyncio.to_thread(new, s["claude_model" if new is Claude else "codex_model"], s["effort"])
         except Exception: return False
         with contextlib.suppress(Exception): await self.brain.close()
-        self.brain = brain; emit("say", t("engine.switched", old=old, name=brain.name)); return True
+        self.brain = brain; emit("say", t(why, old=old, name=brain.name)); return True
 
     async def rest(self, seconds):
         """Yeniden denemeden önce bekle; durdurma ya da yeni söz beklemeyi keser."""
